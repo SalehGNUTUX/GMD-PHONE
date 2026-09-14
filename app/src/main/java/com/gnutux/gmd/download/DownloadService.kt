@@ -126,6 +126,18 @@ class DownloadService : Service() {
 
     private val runners = ConcurrentHashMap<Kind, Runner>()
 
+    /**
+     * أَما زالت هذه المهمّةُ صاحبةَ قسمِها؟
+     *
+     * وهو الحارسُ الذي كانَ ينقصُ زرَّ الإلغاء: `stopWork` كانَ يضعُ [Progress.Idle]
+     * ثمّ يمضي، والخيطُ يعملُ فيكتبُ [Progress.Running] مع كلِّ سطرٍ يُخرِجُه
+     * yt-dlp — فتعودُ الشاشةُ إلى «جارٍ التنزيل» في اللحظةِ نفسِها، ويبدو الزرُّ
+     * لا يستجيب. ثمّ يختمُ الخيطُ عملَه بإشعارِ فشلٍ لعملٍ أُلغِيَ عمداً.
+     *
+     * فما خرجَ من الخريطةِ لا يكتبُ في الواجهةِ ولا في الإشعارِ ولا في السجلّ.
+     */
+    private fun live(kind: Kind, runner: Runner): Boolean = runners[kind] === runner
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     /** الإشعاراتُ تُكتَبُ بلغةِ الواجهةِ المختارة، لا بلغةِ النظامِ وحدَها. */
@@ -242,13 +254,20 @@ class DownloadService : Service() {
                 onProgress = { percent, eta, line ->
                     Downloader.Watch.phaseOf(line)?.let { phase = it }
                     Downloader.Watch.itemOf(line)?.let { (i, n) -> item = i; itemCount = n }
-                    setProgress(kind, Progress.Running(percent, eta, line, phase, item, itemCount))
-                    notifyOngoing()
+                    if (live(kind, runner)) {
+                        setProgress(kind, Progress.Running(percent, eta, line, phase, item, itemCount))
+                        notifyOngoing()
+                    }
                 },
                 onFileReady = { ready.trySend(it) },
             )
             ready.close()
             saver.join()
+
+            // أُلغِيت وهي تعمل: ما نزلَ من عناصرِ القائمةِ قبلَ الإلغاءِ محفوظٌ
+            // بالفعل، وما بقيَ في مجلَّدِ العملِ يُترَكُ لـ[stopWork] يمحوه. ولا
+            // تُكتَبُ نتيجةٌ ولا إشعار: السجلُّ خُتِمَ «أُلغِيَ» هناك
+            if (!live(kind, runner)) return@launch
 
             result.fold(
                 onSuccess = { files ->
@@ -285,7 +304,7 @@ class DownloadService : Service() {
                 },
                 onFailure = { fail(kind, runner, it) },
             )
-            runners.remove(kind)
+            runners.remove(kind, runner)
             stopIfDone()
         }
         return START_NOT_STICKY
@@ -358,7 +377,19 @@ class DownloadService : Service() {
 
     private fun stopWork(kind: Kind) {
         val runner = runners.remove(kind) ?: return
+        // يُكتفى بقتلِ العمليّاتِ ورفعِ رايةِ الإلغاء، ولا يُلغى الخيطُ نفسُه:
+        // إلغاؤه يقذفُ `CancellationException` فيتخطّى تنظيفَ مجلَّدِ العمل، وقد
+        // يبتلعُه `runCatching` في [Downloader.run] فلا يُدرى أوقعَ أم لم يقع.
+        // وهو لا يُوقِفُ شيئاً أصلاً: العملُ في عمليّةٍ أصليّةٍ لا في تعليقٍ
+        // يُقاطَع. فالرايةُ تُنهيه في أوّلِ مفصلٍ بعدَها
         Downloader.cancel(runner.processId)
+        // ونصفُ المقطعِ يُمحى الآن: قد يكونُ مئاتِ الميغابايت تقعدُ في ذاكرةِ
+        // الجهازِ لا يراها أحدٌ حتّى التنزيلِ التالي. والمحوُ هنا لا في الخيط،
+        // لأنّ الخدمةَ تتوقّفُ فورَ إلغاءِ آخرِ مهمّةٍ فيُلغى الخيطُ معها
+        runCatching {
+            Downloader.stagingDir(this, if (runner.attempt.isAudio) "audio" else "video")
+                .listFiles()?.forEach { it.delete() }
+        }
         closeRecord(runner, Outcome.CANCELLED, null, null, null, null)
         setProgress(kind, Progress.Idle)
         forget(kind)

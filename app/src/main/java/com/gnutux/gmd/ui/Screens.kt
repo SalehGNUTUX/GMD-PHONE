@@ -946,18 +946,17 @@ fun SettingsScreen(vm: GmdViewModel) {
         Text(stringResource(R.string.about_free), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            // الموقعُ أوّلاً: هو وجهُ المشروعِ لمن لا يقرأُ شيفرةً، وفيه نسخةُ
-            // الحاسوبِ أيضاً
+            // الموقعُ أوّلاً: هو وجهُ المشروعِ لمن لا يقرأُ شيفرة. وهو موقعُ نسخةِ
+            // الهاتفِ لا موقعُ نسخةِ الحاسوب — والعنوانانِ واحدٌ في [Share] فلا
+            // يتفرّقانِ بعدَ اليوم
             TextButton(onClick = {
                 runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW,
-                        Uri.parse("https://salehgnutux.github.io/GMD/")))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Share.SITE)))
                 }
             }) { Text(stringResource(R.string.about_site)) }
             TextButton(onClick = {
                 runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW,
-                        Uri.parse("https://github.com/SalehGNUTUX/GMD-PHONE")))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Share.REPO)))
                 }
             }) { Text(stringResource(R.string.about_repo)) }
         }

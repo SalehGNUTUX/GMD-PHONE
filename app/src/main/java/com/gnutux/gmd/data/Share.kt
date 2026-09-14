@@ -90,7 +90,14 @@ object Share {
             true
         }.getOrDefault(false)
 
-    const val SITE = "https://salehgnutux.github.io/GMD/"
+    /**
+     * موقعُ **نسخةِ الهاتف**، لا موقعُ نسخةِ الحاسوب.
+     *
+     * وكانَ هنا `…/GMD/` فيقرأُ من يستقبلُ المشاركةَ نبذةً عن تطبيقِ أندرويدَ ثمّ
+     * يُساقُ إلى صفحةِ حزمِ غنو/لينكس، ولا يجدُ ما وُعِدَ به. والمستودعانِ تحتَه
+     * كلٌّ في موضعِه: `REPO` للأندرويدِ و`DESKTOP_REPO` لنسخةِ الحاسوب.
+     */
+    const val SITE = "https://salehgnutux.github.io/GMD-PHONE/"
     const val REPO = "https://github.com/SalehGNUTUX/GMD-PHONE"
     const val DESKTOP_REPO = "https://github.com/SalehGNUTUX/GMD"
 }

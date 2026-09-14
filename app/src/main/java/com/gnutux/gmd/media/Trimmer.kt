@@ -154,7 +154,8 @@ object Trimmer {
 
             val output = File(staging, outputName(source, section))
             try {
-                cut(context, input, section, output) { onProgress(Phase.Cutting(it)) }
+                cut(context, input, section, output,
+                    onProgress = { onProgress(Phase.Cutting(it)) })
                 onProgress(Phase.Saving)
                 // `save` ينقلُ الملفَّ ويحذفُ مصدرَه بعدَ النجاح
                 MediaStoreSaver.save(context, output, source.isAudio).getOrThrow()
@@ -183,6 +184,16 @@ object Trimmer {
         section: Section,
         output: File,
         onProgress: ((Float) -> Unit)? = null,
+        /**
+         * مقبضُ العمليّةِ لمن يريدُ أن يقتلَها بنفسِه.
+         *
+         * [cancel] يقتلُ `current`، وهو موضعٌ واحدٌ يصلحُ لشاشةِ الاقتصاصِ وحدَها.
+         * أمّا [com.gnutux.gmd.download.Downloader] فيقتصُّ لمهمّةِ تنزيلٍ لها
+         * معرِّفُها، وقد يجري اقتصاصُ ملفٍّ محلّيٍّ في الوقتِ نفسِه — فمن أخذَ
+         * المقبضَ هنا لم يُسجَّل في `current` أصلاً، ولا يقتلُ أحدُهما عمليّةَ
+         * الآخَر.
+         */
+        onProcess: ((Process) -> Unit)? = null,
     ) {
         val ffmpeg = File(context.applicationInfo.nativeLibraryDir, FFMPEG_BIN)
         if (!ffmpeg.canExecute()) error("ffmpeg was not found to trim locally")
@@ -199,7 +210,7 @@ object Trimmer {
         ).redirectErrorStream(true)
         builder.environment()["LD_LIBRARY_PATH"] = libraryPath(context)
         val process = builder.start()
-        current = process
+        if (onProcess != null) onProcess(process) else current = process
 
         val span = (section.endSec - section.startSec).coerceAtLeast(1)
         val tail = ArrayDeque<String>()
@@ -221,7 +232,7 @@ object Trimmer {
                 error("ffmpeg trim failed (exit $code)\n${tail.joinToString("\n").takeLast(600)}")
             }
         } finally {
-            current = null
+            if (onProcess == null) current = null
         }
     }
 

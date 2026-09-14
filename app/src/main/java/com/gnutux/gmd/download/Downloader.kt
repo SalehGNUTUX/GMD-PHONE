@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * مقطعٌ زمنيٌّ يُقتَصُّ من المادّة.
@@ -265,32 +266,84 @@ object Downloader {
         onFileReady: ((File) -> Unit)? = null,
     ): Result<List<File>> = withContext(Dispatchers.IO) {
         runCatching {
-            val out = stagingDir(context, if (job is Job.Audio) "audio" else "video")
-            out.listFiles()?.forEach { it.delete() }   // بقايا محاولةٍ سابقة
-            val failure = Failure()
+            try {
+                val out = stagingDir(context, if (job is Job.Audio) "audio" else "video")
+                out.listFiles()?.forEach { it.delete() }   // بقايا محاولةٍ سابقة
+                val failure = Failure()
 
-            // الاقتصاصُ لا معنى له في قائمةِ تشغيل: حدٌّ زمنيٌّ واحدٌ لا يصلح
-            // لمقاطعَ مختلفةِ الطول
-            val section = job.section?.takeIf { it.valid && job.playlist == null }
+                // الاقتصاصُ لا معنى له في قائمةِ تشغيل: حدٌّ زمنيٌّ واحدٌ لا يصلح
+                // لمقاطعَ مختلفةِ الطول
+                val section = job.section?.takeIf { it.valid && job.playlist == null }
 
-            // المسلك الأوّل: نطلب من الخادم الجزءَ وحدَه فلا يُنزَّل ما لا يُراد،
-            // وهو على الهاتف توفيرٌ حقيقيّ في البيانات والوقت معاً.
-            val first = attempt(context, job, section, processId, out, failure, onProgress, onFileReady)
-            if (first.isNotEmpty()) {
-                return@runCatching if (section != null) listOf(trim(context, first.first(), section))
-                else first
+                // المسلك الأوّل: نطلب من الخادم الجزءَ وحدَه فلا يُنزَّل ما لا يُراد،
+                // وهو على الهاتف توفيرٌ حقيقيّ في البيانات والوقت معاً.
+                val first =
+                    attempt(context, job, section, processId, out, failure, onProgress, onFileReady)
+                // قبلَ الحكمِ على المحاولةِ الأولى: سقوطُها قتلاً ليس سقوطَها فشلاً
+                stopIfCancelled(processId)
+                if (first.isNotEmpty()) {
+                    return@runCatching if (section != null)
+                        listOf(trim(context, first.first(), section, processId))
+                    else first
+                }
+
+                // ويرفض بعضُ المواقع — يوتيوب منها — أن يجلب ffmpeg نطاقاً من روابطها
+                // فيردّ 403. فإن كان القصُّ مطلوباً وسقط، نزّلنا المادّةَ كاملةً ثمّ
+                // اقتصصناها هنا. أبطأُ وأكثرُ بيانات، لكنّه ينجح حيث يفشل الأوّل.
+                if (section == null) error(failure.message ?: "no output file was produced")
+
+                out.listFiles()?.forEach { it.delete() }
+                val whole = attempt(context, job, null, processId, out, failure, onProgress)
+                    .firstOrNull() ?: error(failure.message ?: "no output file was produced")
+                stopIfCancelled(processId)
+                listOf(trim(context, whole, section, processId))
+            } finally {
+                release(processId)
             }
-
-            // ويرفض بعضُ المواقع — يوتيوب منها — أن يجلب ffmpeg نطاقاً من روابطها
-            // فيردّ 403. فإن كان القصُّ مطلوباً وسقط، نزّلنا المادّة كاملةً ثمّ
-            // اقتصصناها هنا. أبطأُ وأكثرُ بيانات، لكنّه ينجح حيث يفشل الأوّل.
-            if (section == null) error(failure.message ?: "no output file was produced")
-
-            out.listFiles()?.forEach { it.delete() }
-            val whole = attempt(context, job, null, processId, out, failure, onProgress)
-                .firstOrNull() ?: error(failure.message ?: "no output file was produced")
-            listOf(trim(context, whole, section))
         }
+    }
+
+    // ── الإلغاء ──────────────────────────────────────────────────────────────
+
+    /**
+     * إلغاءُ مهمّةٍ بعينِها، ويُعرَفُ بمعرِّفِها لا بكونِها «الجاريةَ الآن»: قسمُ
+     * الفيديو وقسمُ الصوتِ يعملانِ معاً.
+     *
+     * وقتلُ عمليّةِ yt-dlp وحدَه لم يكن إلغاءً:
+     *
+     * - `attempt` يبتلعُ كلَّ خطأٍ ويُعيدُ قائمةً فارغة، فلا يُفرَّقُ بينَ محاولةٍ
+     *   سقطت وبينَ محاولةٍ قتلَها المستخدم. وفي مهمّةٍ فيها اقتصاصٌ يعني ذلك أنّ
+     *   الإلغاءَ كانَ **يبدأُ تنزيلاً جديداً**: المسلكُ الأوّلُ «فشل» فيُسلَكُ
+     *   الثاني، وهو تنزيلُ المادّةِ كاملةً. فالزرُّ الذي ضغطَه صاحبُه ليوقفَ العملَ
+     *   كانَ يُضاعِفُه.
+     * - ومرحلةُ القصِّ ليست yt-dlp أصلاً بل ffmpeg بـ`ProcessBuilder`، ولا يعرفُها
+     *   `destroyProcessById` بحال.
+     *
+     * فالعَلَمُ هو المرجع: يُرفَعُ هنا، ويُستشارُ بينَ كلِّ مرحلتَين في [run]،
+     * وتُقتَلُ معه العمليّتانِ كلتاهما.
+     */
+    fun cancel(processId: String) {
+        cancelled.add(processId)
+        runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+        runCatching { trimmers.remove(processId)?.destroy() }
+    }
+
+    private class Cancelled : Exception("cancelled")
+
+    private fun stopIfCancelled(processId: String) {
+        if (processId in cancelled) throw Cancelled()
+    }
+
+    /** المهامُّ التي طُلِبَ إلغاؤها، ويُمحى المعرِّفُ عندَ انتهائِها. */
+    private val cancelled: MutableSet<String> =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /** عمليّةُ ffmpeg التابعةُ لكلِّ مهمّة، لتُقتَلَ بمعرِّفِ صاحبتِها لا بغيرِه. */
+    private val trimmers = ConcurrentHashMap<String, Process>()
+
+    private fun release(processId: String) {
+        cancelled.remove(processId)
+        trimmers.remove(processId)
     }
 
     /**
@@ -430,15 +483,21 @@ object Downloader {
      * والعملُ نفسُه يقعُ حينَ يقتصُّ المستخدمُ ملفّاً من جهازِه، فاستدعاءُ ffmpeg
      * مشترَكٌ في [Trimmer] لا منسوخٌ هنا: علّةٌ في وُسَطائه تُصلَحُ مرّةً للمسلكَين.
      */
-    private fun trim(context: Context, input: File, section: Section): File {
+    private fun trim(context: Context, input: File, section: Section, processId: String): File {
         val output = File(input.parentFile, "clip-${input.name}")
-        Trimmer.cut(context, input, section, output)
+        try {
+            // مقبضُ العمليّةِ يُحفَظُ باسمِ المهمّة: [cancel] لا يقتلُ ffmpeg غيرِها
+            Trimmer.cut(context, input, section, output, onProcess = { trimmers[processId] = it })
+        } catch (e: Throwable) {
+            // قتلُ العمليّةِ يُخرِجُ ffmpeg برمزٍ غيرِ صفر، فيبدو عطباً وهو إلغاء
+            stopIfCancelled(processId)
+            throw e
+        } finally {
+            trimmers.remove(processId)
+        }
+        stopIfCancelled(processId)
         input.delete()
         return output
-    }
-
-    fun cancel(processId: String) {
-        runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
     }
 
     /** يُحدِّث ثنائيّ yt-dlp نفسه — الجزء الذي يحتاج تحديثاً أسبوعيّاً. */
