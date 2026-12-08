@@ -35,7 +35,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = 22
-        versionName = "26.12.0"
+        versionName = "26.12.1"
         resourceConfigurations += listOf("ar", "en")
     }
 

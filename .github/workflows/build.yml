@@ -33,6 +33,10 @@ jobs:
           java-version: 17
 
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          # الافتراضُ `tools platform-tools`، وحزمةُ `tools` القديمةُ لم تعد في مستودعِ
+          # sdkmanager على أجهزةِ GitHub الحاليّة فيسقطُ الإعدادُ كلُّه
+          packages: platform-tools
       - name: تطابق الوسم مع رقم الإصدار
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
