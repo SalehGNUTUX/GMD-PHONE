@@ -254,16 +254,31 @@ object Trimmer {
      * فالفحصُ الحاسمُ هو `canRead` لا رقمُ الإصدار.
      */
     private fun localPath(context: Context, uri: Uri): File? {
-        if (uri.scheme == "file") return uri.path?.let(::File)?.takeIf { it.canRead() }
+        if (uri.scheme == "file") return uri.path?.let(::File)?.takeIf { it.canRead() && !isPrivate(context, it) }
+        // عمودُ `_data` لا يُوثَقُ به إلّا من MediaStore نفسِه: أيُّ مزوِّدٍ آخرَ يُجيبُ
+        // بما شاء، فيُسمّي مثلاً ملفّاً في مساحةِ GMD الخاصّةِ فيقرؤه ffmpeg ويحفظُه
+        // في المعرضِ العامّ
+        if (uri.authority != MediaStore.AUTHORITY) return null
         return runCatching {
             context.contentResolver.query(
                 uri, arrayOf(@Suppress("DEPRECATION") MediaStore.MediaColumns.DATA),
                 null, null, null,
             )?.use { c ->
-                if (c.moveToFirst() && !c.isNull(0)) File(c.getString(0)).takeIf { it.canRead() }
-                else null
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    File(c.getString(0)).takeIf { it.canRead() && !isPrivate(context, it) }
+                } else null
             }
         }.getOrNull()
+    }
+
+    /** أهو داخلَ مساحةِ التطبيقِ الخاصّة؟ تلك لا تُقرَأُ بمسارٍ جاءَ من خارجِه. */
+    private fun isPrivate(context: Context, file: File): Boolean {
+        val path = runCatching { file.canonicalPath }.getOrElse { return true }
+        val roots = listOfNotNull(
+            context.dataDir,
+            context.filesDir,
+        ).mapNotNull { runCatching { it.canonicalPath }.getOrNull() }
+        return roots.any { path == it || path.startsWith("$it/") }
     }
 
     /** نسخةٌ في مجلَّدِ العملِ لما لا مسارَ له — ملفٌّ اختيرَ من نافذةِ النظامِ مثلاً. */

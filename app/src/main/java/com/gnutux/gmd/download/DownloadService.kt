@@ -17,6 +17,7 @@ import com.gnutux.gmd.R
 import com.gnutux.gmd.data.LocalePrefs
 import com.gnutux.gmd.download.Downloader.Kind
 import com.gnutux.gmd.download.Downloader.Phase
+import com.gnutux.gmd.files.FileFetcher
 import com.gnutux.gmd.media.CoverStore
 import com.gnutux.gmd.history.HistoryEntry
 import com.gnutux.gmd.history.HistoryStore
@@ -28,7 +29,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -95,12 +100,21 @@ data class JobInfo(
 class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** لا يُمَسُّ إلّا من الخيطِ الرئيس، كما [runners] حينَ يُسأَلُ أفرغَت أم لا. */
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeRenewal: kotlinx.coroutines.Job? = null
+
+    /**
+     * آخرُ طلبِ بدءٍ وصلَ الخدمة. `stopSelfResult` به لا `stopSelf`: إن وصلَ طلبٌ
+     * جديدٌ بعدَه لم تُوقَف الخدمةُ من تحتِ مهمّتِه.
+     */
+    private var lastStartId = 0
 
     /** بياناتُ المحاولةِ الجاريةِ، تُكتَبُ في السجلِّ مهما آلت إليه. */
     private data class Attempt(
         val url: String,
         val isAudio: Boolean,
+        val isFile: Boolean,
         val choice: String,
         val container: String?,
         val title: String?,
@@ -151,10 +165,13 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
                 val kind = intent.getStringExtra(EXTRA_KIND)?.let { runCatching { Kind.valueOf(it) }.getOrNull() }
-                if (kind != null) stopWork(kind) else Kind.entries.forEach { stopWork(it) }
+                // «أوقِف الكلّ» لا يمسُّ قسماً لا يعمل: حالةُ اكتمالِه أو فشلِه تبقى لصاحبِه
+                if (kind != null) stopWork(kind)
+                else runners.keys.toList().ifEmpty { stopIfDone(); emptyList() }.forEach { stopWork(it) }
                 return START_NOT_STICKY
             }
             ACTION_START -> Unit
@@ -162,8 +179,9 @@ class DownloadService : Service() {
         }
 
         val url = intent.getStringExtra(EXTRA_URL).orEmpty()
-        val isAudio = intent.getBooleanExtra(EXTRA_IS_AUDIO, false)
-        val kind = if (isAudio) Kind.AUDIO else Kind.VIDEO
+        val isFile = intent.getBooleanExtra(EXTRA_IS_FILE, false)
+        val isAudio = !isFile && intent.getBooleanExtra(EXTRA_IS_AUDIO, false)
+        val kind = when { isFile -> Kind.FILE; isAudio -> Kind.AUDIO; else -> Kind.VIDEO }
         val choice = intent.getStringExtra(EXTRA_CHOICE).orEmpty()
         // مهمّةٌ جاريةٌ في القسمِ نفسِه لا تُستبدَلُ من تحتِها: الواجهةُ تُعطّلُ الزرَّ
         // ما دامت تعمل، وطلبٌ ثانٍ لا يأتي إلّا من إشعارٍ قديمٍ أو نقرةٍ مكرّرة
@@ -173,6 +191,7 @@ class DownloadService : Service() {
         val attempt = Attempt(
             url = url,
             isAudio = isAudio,
+            isFile = isFile,
             choice = choice,
             container = intent.getStringExtra(EXTRA_CONTAINER),
             title = intent.getStringExtra(EXTRA_TITLE),
@@ -189,6 +208,17 @@ class DownloadService : Service() {
             },
             playlistTitle = intent.getStringExtra(EXTRA_PL_TITLE),
         )
+
+        // أندرويد 12 فما فوق قد يرفضُ صفةَ المقدِّمةِ (طلبٌ من الخلفيّةِ، أو استُنفِدَت
+        // حصّةُ dataSync في أندرويد 15) فيرمي استثناءً يُسقِطُ التطبيقَ كلَّه. يُعرَضُ
+        // فشلاً برسالةٍ مفهومةٍ بدلَ ذلك، قبلَ أن يُسجَّلَ شيءٌ أو يبدأ
+        if (startForegroundSafely() != null) {
+            val msg = getString(R.string.err_fgs_start)
+            setProgress(kind, Progress.Failed(msg))
+            notifyTerminal(kind, getString(R.string.notif_failed), msg)
+            stopIfDone()
+            return START_NOT_STICKY
+        }
 
         val now = System.currentTimeMillis()
         val processId = "${kind.name}-$now"
@@ -208,8 +238,9 @@ class DownloadService : Service() {
             sectionEnd = attempt.section?.endSec,
         ))
 
-        startForegroundCompat(buildOngoing())
         acquireWakeLock()
+
+        if (isFile) { runFile(kind, runner); return START_NOT_STICKY }
 
         val job: Job = if (isAudio) {
             Job.Audio(url,
@@ -304,10 +335,90 @@ class DownloadService : Service() {
                 },
                 onFailure = { fail(kind, runner, it) },
             )
-            runners.remove(kind, runner)
-            stopIfDone()
+            // ختامُ المهمّةِ في الخيطِ الرئيس، حيثُ يُبدَأُ غيرُها: كانَ يجري هنا في
+            // خيطِ العمل، فقد يُسأَلُ «أفرغَت المهامّ؟» ومهمّةٌ جديدةٌ تُسجَّلُ في
+            // اللحظةِ نفسِها، فتُوقَفُ الخدمةُ من تحتِها
+            withContext(Dispatchers.Main) {
+                runners.remove(kind, runner)
+                stopIfDone()
+            }
         }
         return START_NOT_STICKY
+    }
+
+    /** مجلَّدُ العملِ لكلِّ قسم، فلا يمحو قسمٌ ما نزّلَه غيرُه. */
+    private fun stagingName(kind: Kind) = when (kind) {
+        Kind.AUDIO -> "audio"
+        Kind.VIDEO -> "video"
+        Kind.FILE -> "file"
+    }
+
+    /**
+     * رابطٌ مباشرٌ: يُنزَّلُ بـ[FileFetcher] ثمّ يُنقَلُ إلى `Download/GMD`.
+     *
+     * والحارسُ [live] نفسُه: ما أُلغِيَ لا يكتبُ في الواجهةِ ولا في السجلّ.
+     */
+    private fun runFile(kind: Kind, runner: Runner) {
+        scope.launch {
+            setProgress(kind, Progress.Running(0f, -1, ""))
+            val result = FileFetcher.fetch(
+                runner.attempt.url,
+                Downloader.stagingDir(applicationContext, stagingName(kind)),
+                runner.processId,
+            ) { percent, eta, done, total ->
+                if (live(kind, runner)) {
+                    setProgress(kind, Progress.Running(
+                        percent.coerceAtLeast(0f), eta, sizeLine(done, total), Phase.DOWNLOADING,
+                    ))
+                    notifyOngoing()
+                }
+            }
+            if (!live(kind, runner)) return@launch
+            result.fold(
+                onSuccess = { file ->
+                    setProgress(kind, Progress.Running(100f, -1, "", Phase.SAVING))
+                    notifyOngoing(force = true)
+                    MediaStoreSaver.saveDownload(applicationContext, file).fold(
+                        onSuccess = { s ->
+                            closeRecord(runner, Outcome.SUCCESS, null, s.uri.toString(), s.displayName, s.relativePath)
+                            setProgress(kind, Progress.Done(s.displayName, s.relativePath, s.uri.toString()))
+                            notifyTerminal(kind, getString(R.string.notif_done), s.displayName)
+                        },
+                        onFailure = {
+                            file.delete()
+                            fail(kind, runner, it)
+                        },
+                    )
+                },
+                onFailure = { fail(kind, runner, it) },
+            )
+            withContext(Dispatchers.Main) {
+                runners.remove(kind, runner)
+                stopIfDone()
+            }
+        }
+    }
+
+    /** «12.4 MB / 80.0 MB» — بأرقامٍ لاتينيّةٍ في كلِّ لغة. */
+    private fun sizeLine(done: Long, total: Long): String {
+        fun mb(b: Long) = String.format(java.util.Locale.ROOT, "%.1f MB", b / 1_048_576.0)
+        return if (total > 0) "${mb(done)} / ${mb(total)}" else mb(done)
+    }
+
+    /**
+     * أندرويد 15 يحدُّ خدماتِ dataSync بستِّ ساعاتٍ في اليوم، ثمّ يُنادي هذا ويُمهِلُ
+     * ثوانيَ قبلَ أن يُسقِطَ التطبيق. فيُوقَفُ كلُّ عملٍ ويُختَمُ فاشلاً بسببِه.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        val reason = IllegalStateException(getString(R.string.err_fgs_timeout))
+        Kind.entries.forEach { kind ->
+            val runner = runners.remove(kind) ?: return@forEach
+            Downloader.cancel(runner.processId)
+            FileFetcher.cancel(runner.processId)
+            fail(kind, runner, reason)
+            forget(kind)
+        }
+        stopIfDone()
     }
 
     private fun fail(kind: Kind, runner: Runner, t: Throwable) {
@@ -326,6 +437,7 @@ class DownloadService : Service() {
                 HistoryEntry(
                     id = runner.entryId, url = a.url, title = a.title, uploader = a.uploader,
                     duration = a.duration, thumbnail = a.thumbnail, isAudio = a.isAudio,
+                    isFile = a.isFile,
                     choice = a.choice, container = a.container,
                     outcome = Outcome.RUNNING, error = null,
                     savedUri = null, savedName = null, savedPath = null,
@@ -376,18 +488,26 @@ class DownloadService : Service() {
     }
 
     private fun stopWork(kind: Kind) {
-        val runner = runners.remove(kind) ?: return
+        // لا مهمّةَ في القسم — خدمةٌ أُعيدَ إنشاؤها أو حالةٌ بقيت من قبل — فالواجهةُ
+        // تعودُ ساكنةً على كلِّ حال، والخدمةُ لا تبقى حيّةً بلا عمل
+        val runner = runners.remove(kind) ?: run {
+            setProgress(kind, Progress.Idle)
+            forget(kind)
+            stopIfDone()
+            return
+        }
         // يُكتفى بقتلِ العمليّاتِ ورفعِ رايةِ الإلغاء، ولا يُلغى الخيطُ نفسُه:
         // إلغاؤه يقذفُ `CancellationException` فيتخطّى تنظيفَ مجلَّدِ العمل، وقد
         // يبتلعُه `runCatching` في [Downloader.run] فلا يُدرى أوقعَ أم لم يقع.
         // وهو لا يُوقِفُ شيئاً أصلاً: العملُ في عمليّةٍ أصليّةٍ لا في تعليقٍ
         // يُقاطَع. فالرايةُ تُنهيه في أوّلِ مفصلٍ بعدَها
         Downloader.cancel(runner.processId)
+        FileFetcher.cancel(runner.processId)
         // ونصفُ المقطعِ يُمحى الآن: قد يكونُ مئاتِ الميغابايت تقعدُ في ذاكرةِ
         // الجهازِ لا يراها أحدٌ حتّى التنزيلِ التالي. والمحوُ هنا لا في الخيط،
         // لأنّ الخدمةَ تتوقّفُ فورَ إلغاءِ آخرِ مهمّةٍ فيُلغى الخيطُ معها
         runCatching {
-            Downloader.stagingDir(this, if (runner.attempt.isAudio) "audio" else "video")
+            Downloader.stagingDir(this, stagingName(kind))
                 .listFiles()?.forEach { it.delete() }
         }
         closeRecord(runner, Outcome.CANCELLED, null, null, null, null)
@@ -404,17 +524,21 @@ class DownloadService : Service() {
      * `startForegroundService`، فيُستدعى ثمّ يُنظَرُ أثمّةَ عملٌ يستحقُّ البقاء.
      */
     private fun settleForeground() {
-        startForegroundCompat(buildOngoing())
+        startForegroundSafely()
         stopIfDone()
     }
 
-    /** لا تُرفَعُ صفةُ المقدِّمةِ ما دامت مهمّةٌ أخرى تعمل. */
+    /**
+     * لا تُرفَعُ صفةُ المقدِّمةِ ما دامت مهمّةٌ أخرى تعمل.
+     *
+     * ويُستدعى من الخيطِ الرئيسِ وحدَه، فلا يتسابقُ مع بدءِ مهمّةٍ جديدة.
+     */
     private fun stopIfDone() {
         if (runners.isNotEmpty()) { notifyOngoing(); return }
         releaseWakeLock()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
         else @Suppress("DEPRECATION") stopForeground(true)
-        stopSelf()
+        stopSelfResult(lastStartId)
     }
 
     override fun onDestroy() {
@@ -435,8 +559,13 @@ class DownloadService : Service() {
     }
 
     /** اسمُ القسمِ كما يراه المستخدم. */
-    private fun label(kind: Kind): String =
-        getString(if (kind == Kind.AUDIO) R.string.menu_audio else R.string.menu_video)
+    private fun label(kind: Kind): String = getString(
+        when (kind) {
+            Kind.AUDIO -> R.string.menu_audio
+            Kind.VIDEO -> R.string.menu_video
+            Kind.FILE -> R.string.menu_direct
+        }
+    )
 
     private fun phaseLabel(phase: Phase): String = getString(
         when (phase) {
@@ -545,24 +674,47 @@ class DownloadService : Service() {
         }
     }
 
-    private fun startForegroundCompat(n: Notification) {
+    /** يُعيدُ سببَ الرفضِ إن رفضَ النظامُ صفةَ المقدِّمة، و`null` إن قبلَها. */
+    private fun startForegroundSafely(): Throwable? = try {
+        val n = buildOngoing()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ONGOING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ONGOING, n)
         }
+        null
+    } catch (t: Throwable) {
+        t
     }
 
+    /**
+     * يأخذُ القفلَ أو يُجدِّدُه فتبدأُ مهلتُه من الآن.
+     *
+     * كانَ يُؤخَذُ مرّةً لساعتَين ولا يُجدَّد، فقائمةٌ طويلةٌ تتجاوزُهما يُكمِلُها المعالجُ
+     * نائماً. والقفلُ غيرُ معدودٍ فإعادةُ أخذِه تمدُّ مهلتَه ولا تُضاعِفُه، ويُجدَّدُ مع كلِّ
+     * مهمّةٍ تبدأ وكلَّ بضعِ دقائقَ ما دامَ عملٌ يجري. والمهلةُ قصيرةٌ عمداً: إن تعطّلَ
+     * التجديدُ لم يبقَ القفلُ يستنزفُ البطّاريّةَ ساعات.
+     */
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gmd:download").apply {
-            setReferenceCounted(false)
-            acquire(2 * 60 * 60 * 1000L)
+        val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gmd:download")
+            .apply { setReferenceCounted(false) }
+            .also { wakeLock = it }
+        runCatching { lock.acquire(WAKE_TIMEOUT_MS) }
+        if (wakeRenewal?.isActive != true) {
+            wakeRenewal = scope.launch(Dispatchers.Main) {
+                while (isActive) {
+                    delay(WAKE_RENEW_MS)
+                    if (runners.isEmpty()) break
+                    runCatching { wakeLock?.acquire(WAKE_TIMEOUT_MS) }
+                }
+            }
         }
     }
 
     private fun releaseWakeLock() {
+        wakeRenewal?.cancel()
+        wakeRenewal = null
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
         wakeLock = null
     }
@@ -571,12 +723,15 @@ class DownloadService : Service() {
         private const val CHANNEL = "gmd.downloads"
         private const val NOTIF_ONGOING = 1001
         private const val NOTIFY_INTERVAL_MS = 500L
+        private const val WAKE_TIMEOUT_MS = 30 * 60 * 1000L
+        private const val WAKE_RENEW_MS = 5 * 60 * 1000L
         /** يُزادُ عليه ترتيبُ القسم، فلكلِّ قسمٍ إشعارُ نهايةٍ مستقلّ. */
         private const val NOTIF_TERMINAL = 1010
         const val ACTION_START = "com.gnutux.gmd.START"
         const val ACTION_STOP = "com.gnutux.gmd.STOP"
         private const val EXTRA_URL = "url"
         private const val EXTRA_IS_AUDIO = "isAudio"
+        private const val EXTRA_IS_FILE = "isFile"
         private const val EXTRA_KIND = "kind"
         private const val EXTRA_CHOICE = "choice"
         private const val EXTRA_CONTAINER = "container"
@@ -596,22 +751,26 @@ class DownloadService : Service() {
 
         fun progressOf(kind: Kind): Progress = _progress.value[kind] ?: Progress.Idle
 
+        /**
+         * القراءةُ والكتابةُ ذرّيّتانِ بـ`update`: القسمانِ يكتبانِ من خيطَين، وكانت
+         * `value = value + …` تُضيعُ كتابةَ أحدِهما إن تلاقيا.
+         */
         private fun setProgress(kind: Kind, value: Progress) {
-            _progress.value = _progress.value + (kind to value)
+            _progress.update { it + (kind to value) }
         }
 
         private val _jobs = MutableStateFlow<Map<Kind, JobInfo>>(emptyMap())
         val jobs: StateFlow<Map<Kind, JobInfo>> = _jobs
 
         fun reset(kind: Kind) {
-            _progress.value = _progress.value - kind
-            _jobs.value = _jobs.value - kind
+            _progress.update { it - kind }
+            _jobs.update { it - kind }
         }
 
-        internal fun forget(kind: Kind) { _jobs.value = _jobs.value - kind }
+        internal fun forget(kind: Kind) { _jobs.update { it - kind } }
 
         internal fun store(kind: Kind, info: JobInfo) {
-            _jobs.value = _jobs.value + (kind to info)
+            _jobs.update { it + (kind to info) }
         }
 
         /**
@@ -634,11 +793,13 @@ class DownloadService : Service() {
             playlistFolder: String? = null,
             playlistItems: IntArray? = null,
             playlistTitle: String? = null,
+            isFile: Boolean = false,
         ) {
             val intent = Intent(context, DownloadService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_URL, url)
                 .putExtra(EXTRA_IS_AUDIO, isAudio)
+                .putExtra(EXTRA_IS_FILE, isFile)
                 .putExtra(EXTRA_CHOICE, choice)
                 .putExtra(EXTRA_CONTAINER, container)
                 .putExtra(EXTRA_TITLE, title)

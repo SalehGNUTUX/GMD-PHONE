@@ -27,7 +27,11 @@ object Updater {
     private const val REPO = "SalehGNUTUX/GMD-PHONE"
     private const val API = "https://api.github.com/repos/$REPO/releases?per_page=20"
 
-    data class Asset(val name: String, val size: Long, val url: String)
+    /**
+     * [sumsUrl] عنوانُ `SHA256SUMS.txt` في الإصدارِ نفسِه إن نُشِر — يُنتِجُه CI مع
+     * الحزم — فتُطابَقُ بصمةُ الحزمةِ به قبلَ تسليمِها للمُثبِّت.
+     */
+    data class Asset(val name: String, val size: Long, val url: String, val sumsUrl: String? = null)
 
     data class Check(
         val ok: Boolean,
@@ -116,8 +120,10 @@ object Updater {
     private fun pickAsset(assets: List<Asset>): Asset? {
         if (assets.isEmpty()) return null
         val abis = Build.SUPPORTED_ABIS.toList()
+        // المعماريّةُ خانةٌ بينَ شَرطتَين في الاسم (`GMD-PHONE-v…-x86_64-release.apk`):
+        // البحثُ عن `x86` مجرّداً كانَ يطابقُ `x86_64` أيضاً فيأخذُ أيَّهما سبق
         for (abi in abis) {
-            assets.firstOrNull { it.name.contains(abi, ignoreCase = true) }?.let { return it }
+            assets.firstOrNull { it.name.contains("-$abi-", ignoreCase = true) }?.let { return it }
         }
         return assets.firstOrNull { it.name.contains("universal", ignoreCase = true) }
     }
@@ -142,13 +148,20 @@ object Updater {
             }
 
             val release = best ?: return@withContext Check(ok = true, current = current)
+            val arr = release.optJSONArray("assets") ?: JSONArray()
+            var sumsUrl: String? = null
+            for (i in 0 until arr.length()) {
+                val a = arr.getJSONObject(i)
+                if (a.optString("name") == SUMS_FILE) {
+                    sumsUrl = a.optString("browser_download_url").takeIf { it.isNotBlank() }
+                }
+            }
             val assets = buildList {
-                val arr = release.optJSONArray("assets") ?: JSONArray()
                 for (i in 0 until arr.length()) {
                     val a = arr.getJSONObject(i)
                     val name = a.optString("name")
                     if (name.endsWith(".apk", ignoreCase = true)) {
-                        add(Asset(name, a.optLong("size"), a.optString("browser_download_url")))
+                        add(Asset(name, a.optLong("size"), a.optString("browser_download_url"), sumsUrl))
                     }
                 }
             }
@@ -181,10 +194,19 @@ object Updater {
         onProgress: (received: Long, total: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val dest = File(cacheDir(context), asset.name)
-            if (dest.exists() && dest.length() == asset.size) return@runCatching dest
+            // الاسمُ يأتي من الشبكة: يُؤخَذُ آخرُ مقطعٍ منه فلا يخرجُ مسارُه من مجلَّدِ التحديث
+            val fileName = File(asset.name).name.takeIf { it.isNotBlank() && it != "." && it != ".." }
+                ?: error("invalid asset name")
+            // البصمةُ المنشورةُ تُجلَبُ قبلَ أيِّ شيء: إن تعذّرَت لم يُسلَّم شيء
+            val expected = asset.sumsUrl?.let { expectedSha256(it, fileName) }
 
-            val part = File(cacheDir(context), asset.name + ".part")
+            val dest = File(cacheDir(context), fileName)
+            if (dest.exists() && dest.length() == asset.size) {
+                if (matches(dest, expected)) return@runCatching dest
+                dest.delete()
+            }
+
+            val part = File(cacheDir(context), "$fileName.part")
             var from = if (part.exists() && part.length() < asset.size) part.length() else 0L
             if (part.exists() && part.length() >= asset.size) { part.delete(); from = 0L }
 
@@ -210,7 +232,19 @@ object Updater {
                 }
                 // خادمٌ تجاهل Range يعيد 200 بالملفّ كاملاً، فنبدأ من الصفر
                 if (code == 200 && from > 0) { from = 0L; part.delete() }
-                if (code == 416) { part.renameTo(dest); return@runCatching dest }
+                // 416: لا شيءَ بعدَ ما في يدِنا. لا يُقبَلُ الجزءُ إلّا إن طابقَ حجمُه
+                // المُعلَنَ وبصمتَه؛ وإلّا فهو تالفٌ يُمحى ويُعادُ التنزيلُ من أوّلِه
+                if (code == 416) {
+                    connection.disconnect()
+                    if (asset.size > 0 && part.length() == asset.size && matches(part, expected)) {
+                        if (!part.renameTo(dest)) error("could not finalise the downloaded file")
+                        return@runCatching dest
+                    }
+                    part.delete()
+                    if (from == 0L) error("HTTP 416")
+                    from = 0L
+                    continue
+                }
                 if (code != 200 && code != 206) error("HTTP $code")
                 break
             }
@@ -235,9 +269,47 @@ object Updater {
             if (asset.size > 0 && part.length() != asset.size) {
                 error("size mismatch: got ${part.length()}, expected ${asset.size}")
             }
+            if (!matches(part, expected)) {
+                part.delete()
+                error("checksum mismatch: the downloaded package does not match $SUMS_FILE")
+            }
             if (!part.renameTo(dest)) error("could not finalise the downloaded file")
             dest
         }
+    }
+
+    /** اسمُ ملفِّ البصماتِ كما ينشرُه CI (`sha256sum` لكلِّ حزمة). */
+    private const val SUMS_FILE = "SHA256SUMS.txt"
+
+    /**
+     * بصمةُ [fileName] من ملفِّ البصمات، بصيغةِ `sha256sum`: ‏`<64 حرفاً>  <الاسم>`.
+     * وإن نُشِرَ الملفُّ وخلا من الحزمةِ فذلك عطبٌ لا إذنٌ بتجاوزِ الفحص.
+     */
+    private fun expectedSha256(sumsUrl: String, fileName: String): String {
+        val text = httpGet(sumsUrl, accept = "application/octet-stream")
+        return text.lineSequence()
+            .map { it.trim() }
+            .mapNotNull { line ->
+                val m = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+)$""").find(line) ?: return@mapNotNull null
+                m.groupValues[1].lowercase() to m.groupValues[2].trim()
+            }
+            .firstOrNull { it.second == fileName }?.first
+            ?: error("$fileName is not listed in $SUMS_FILE")
+    }
+
+    /** يطابقُ بصمةَ الملفِّ بالمتوقَّعة؛ وبلا بصمةٍ منشورةٍ يكفي فحصُ الحجم. */
+    private fun matches(file: File, expected: String?): Boolean {
+        if (expected == null) return true
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n <= 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) } == expected
     }
 
     /**
@@ -263,11 +335,11 @@ object Updater {
                 ?.removeSuffix("-debug").orEmpty()
         }.getOrDefault("")
 
-    private fun httpGet(spec: String): String {
+    private fun httpGet(spec: String, accept: String = "application/vnd.github+json"): String {
         val connection = (URL(spec).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 20_000
-            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Accept", accept)
             setRequestProperty("User-Agent", "GMD-PHONE")
         }
         try {

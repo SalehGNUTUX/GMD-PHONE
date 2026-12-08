@@ -148,13 +148,23 @@ class SectionState(
     private var autoInfoJob: Job? = null
 
     /**
+     * رابطٌ ينتظرُ أن يطلبَ صاحبُه معلوماتِه بنفسِه، ولا يُسأَلُ عنه yt-dlp تلقائيّاً.
+     *
+     * وذلك في حالتَين: رابطٌ وصلَ من تطبيقٍ آخرَ بالمشاركةِ أو بالفتح — فلا تطرقُ
+     * صفحةٌ ما عنواناً عبرَ GMD بمجرّدِ أن تُرسِلَه إليه — ورابطٌ إلى الجهازِ نفسِه أو
+     * شبكتِه المحلّيّة. والواجهةُ تعرضُ مكانَ المعاينةِ زرّاً يُطلِقُ الجلب.
+     */
+    private val _awaitingFetch = MutableStateFlow(false)
+    val awaitingFetch: StateFlow<Boolean> = _awaitingFetch
+
+    /**
      * كلُّ تغييرٍ للرابطِ يُطلِقُ جلبَ المعلوماتِ من تلقائِه، بعدَ مهلةٍ قصيرة.
      *
      * المهلةُ ليست زينة: `setUrl` تُستدعى على كلِّ حرفٍ يُكتَب، وبلا تأخيرٍ يُشغَّلُ
      * yt-dlp عشراتِ المرّاتِ في ثانية. وكلُّ استدعاءٍ جديدٍ يُلغي سابقَه، فلا تصلُ
      * إلّا نتيجةُ الرابطِ الأخير.
      */
-    fun setUrl(value: String) {
+    fun setUrl(value: String, fromIntent: Boolean = false) {
         url.value = value
         _info.value = null
         _infoError.value = null
@@ -162,29 +172,49 @@ class SectionState(
         playlistSelection.value = emptySet()
         autoInfoJob?.cancel()
         _infoLoading.value = false
+        _awaitingFetch.value = false
 
         val target = value.trim()
-        if (!target.startsWith("http")) return
+        if (!Downloader.isSupportedUrl(target)) return
+        if (fromIntent || Downloader.isPrivateHost(target)) {
+            _awaitingFetch.value = true
+            return
+        }
 
         autoInfoJob = scope.launch {
             delay(AUTO_INFO_DELAY_MS)
-            // الأدواتُ قد تكونُ ما تزالُ تُهيَّأُ عندَ أوّلِ تشغيل
-            if (GmdApp.instance.tools.value !is ToolsState.Ready) return@launch
-            _infoLoading.value = true
-            // الكشفُ عن القائمة أوّلاً: `--flat-playlist` طلبٌ واحدٌ مهما طالت،
-            // ولو سألنا عن المقطعِ أوّلاً لجلبنا بياناتِ أوّلِ عنصرٍ لا القائمة.
-            val pl = Downloader.fetchPlaylist(target)
-            if (pl != null) {
-                _playlist.value = pl
-                playlistSelection.value = pl.entries.map { it.index }.toSet()
-            } else {
-                Downloader.fetchInfo(target).fold(
-                    onSuccess = { _info.value = it },
-                    onFailure = { _infoError.value = it.message ?: "failed" },
-                )
-            }
-            _infoLoading.value = false
+            fetchAll(target)
         }
+    }
+
+    /** الجلبُ الذي طلبَه المستخدمُ بنفسِه لرابطٍ لا يُجلَبُ تلقائيّاً. */
+    fun fetchNow() {
+        val target = url.value.trim()
+        if (!Downloader.isSupportedUrl(target)) return
+        // الأدواتُ قد تكونُ ما تزالُ تُهيَّأُ: يبقى الزرُّ فيُعادُ نقرُه بعدَها
+        if (GmdApp.instance.tools.value !is ToolsState.Ready) return
+        _awaitingFetch.value = false
+        autoInfoJob?.cancel()
+        autoInfoJob = scope.launch { fetchAll(target) }
+    }
+
+    private suspend fun fetchAll(target: String) {
+        // الأدواتُ قد تكونُ ما تزالُ تُهيَّأُ عندَ أوّلِ تشغيل
+        if (GmdApp.instance.tools.value !is ToolsState.Ready) return
+        _infoLoading.value = true
+        // الكشفُ عن القائمة أوّلاً: `--flat-playlist` طلبٌ واحدٌ مهما طالت،
+        // ولو سألنا عن المقطعِ أوّلاً لجلبنا بياناتِ أوّلِ عنصرٍ لا القائمة.
+        val pl = Downloader.fetchPlaylist(target)
+        if (pl != null) {
+            _playlist.value = pl
+            playlistSelection.value = pl.entries.map { it.index }.toSet()
+        } else {
+            Downloader.fetchInfo(target).fold(
+                onSuccess = { _info.value = it },
+                onFailure = { _infoError.value = it.message ?: "failed" },
+            )
+        }
+        _infoLoading.value = false
     }
 
     /**
@@ -216,6 +246,12 @@ class SectionState(
     fun loadInfo() {
         val target = url.value.trim()
         if (target.isEmpty()) return
+        // ما ليسَ رابطَ ويبٍ لا يُعطى لـyt-dlp: يقبلُ مساراتٍ محلّيّةً ومخطَّطاتٍ أخرى
+        if (!Downloader.isSupportedUrl(target)) {
+            _infoError.value = application.getString(com.gnutux.gmd.R.string.err_bad_url)
+            return
+        }
+        _awaitingFetch.value = false
         scope.launch {
             _infoLoading.value = true
             _infoError.value = null
@@ -246,6 +282,32 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
 
     fun section(isAudio: Boolean): SectionState = if (isAudio) audio else video
 
+    /**
+     * رابطُ قسمِ الملفّات. في النموذجِ لا في الشاشة كي لا يضيعَ بالتنقُّل، كحقلَي
+     * القسمَين الآخرَين.
+     */
+    val fileUrl = kotlinx.coroutines.flow.MutableStateFlow("")
+
+    /**
+     * محاولةٌ ناجحةٌ سابقةٌ لهذا الرابطِ المباشرِ بعينِه. والمطابقةُ على النصِّ بعدَ
+     * القصّ لا على مفتاحٍ مطبَّع: معاملاتُ الرابطِ المباشرِ قد تكونُ هي الملفّ.
+     */
+    suspend fun findPreviousFile(url: String): HistoryEntry? {
+        val u = url.trim()
+        if (u.isBlank()) return null
+        return HistoryStore.all(getApplication()).firstOrNull {
+            it.outcome == Outcome.SUCCESS && it.isFile && it.url.trim() == u
+        }
+    }
+
+    /** روابطُ ما نزلَ في قسمِ الملفّات، بالاسمِ الذي حُفِظَ به — لنسخِ الرابطِ من القائمة. */
+    suspend fun fileSources(): Map<String, String> =
+        HistoryStore.all(getApplication())
+            .filter { it.isFile && it.outcome == Outcome.SUCCESS && it.savedName != null }
+            // الأحدثُ يغلبُ إن تكرّرَ الاسم
+            .sortedBy { it.timestamp }
+            .associate { it.savedName!! to it.url }
+
     init {
         // حالةُ التنزيل تُملَى من الخدمة لا من هنا، فهي التي تبقى حيّةً بعد
         // مغادرة الواجهة، وإليها يعود المستخدمُ فيجد التقدُّم كما تركه.
@@ -271,7 +333,11 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreRunningJobs() {
         val jobs = DownloadService.jobs.value
         jobs.forEach { (kind, info) ->
-            section(kind == Downloader.Kind.AUDIO).restore(info)
+            when (kind) {
+                // قسمُ الملفّاتِ حقلٌ واحدٌ لا جودةَ فيه ولا قائمة
+                Downloader.Kind.FILE -> fileUrl.value = info.url
+                else -> section(kind == Downloader.Kind.AUDIO).restore(info)
+            }
         }
         // ومدخلاتُ السجلِّ الموسومةُ «سارية» ولا مهمّةَ لها: خدمةٌ قُتِلت مع عمليّتِها
         // فلم يُكتَب ختامُها. تُختَمُ ملغاةً بدلَ أن تبقى تكذبُ على صاحبِها.
@@ -296,7 +362,7 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
         val key = urlKey(url)
         if (key.isBlank()) return null
         return HistoryStore.all(getApplication()).firstOrNull {
-            it.outcome == Outcome.SUCCESS && it.isAudio == isAudio && urlKey(it.url) == key
+            it.outcome == Outcome.SUCCESS && !it.isFile && it.isAudio == isAudio && urlKey(it.url) == key
         }
     }
 

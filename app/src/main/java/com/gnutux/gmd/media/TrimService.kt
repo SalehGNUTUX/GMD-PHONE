@@ -49,6 +49,13 @@ class TrimService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var wakeLock: PowerManager.WakeLock? = null
 
+    /**
+     * أوقفَه المستخدمُ أو النظام. فقتلُ ffmpeg يُخرِجُه برمزٍ غيرِ صفر، وكانَ ذلك
+     * يُعرَضُ «فشلَ الاقتصاص» لعملٍ أُلغِيَ عمداً، ويُعيدُ تحديثُ التقدُّمِ المتأخِّرُ
+     * إشعاراً دائماً لا يُزاح بعدَ أن رُفِعَت صفةُ المقدِّمة.
+     */
+    @Volatile private var cancelRequested = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     /** الإشعاراتُ بلغةِ الواجهةِ المختارة، لا بلغةِ النظامِ وحدَها. */
@@ -84,7 +91,13 @@ class TrimService : Service() {
             sizeBytes = intent.getLongExtra(EXTRA_SIZE, 0L),
         )
 
-        startForegroundCompat(buildNotification(0, getString(R.string.notif_trimming), ongoing = true))
+        cancelRequested = false
+        // النظامُ قد يرفضُ صفةَ المقدِّمةِ فيرمي استثناءً يُسقِطُ التطبيق: يُعرَضُ فشلاً
+        if (!startForegroundSafely(buildNotification(0, getString(R.string.notif_trimming), ongoing = true))) {
+            _progress.value = TrimProgress.Failed(getString(R.string.err_fgs_start))
+            stopSelf()
+            return START_NOT_STICKY
+        }
         acquireWakeLock()
 
         scope.launch {
@@ -102,7 +115,7 @@ class TrimService : Service() {
                     is Trimmer.Phase.Cutting -> 50f + phase.percent / 2f
                     Trimmer.Phase.Saving -> 100f
                 }
-                notify(buildNotification(percent.toInt(), getString(R.string.notif_trimming), ongoing = true))
+                if (!cancelRequested) notify(buildNotification(percent.toInt(), getString(R.string.notif_trimming), ongoing = true))
             }
 
             result.fold(
@@ -114,27 +127,46 @@ class TrimService : Service() {
                         ongoing = false, text = saved.displayName))
                 },
                 onFailure = { t ->
+                    // ما أوقفَه المستخدمُ أو النظامُ قد خُتِمَ هناك، فلا يُكتَبُ فوقَه
+                    if (cancelRequested) return@fold
                     val msg = t.message ?: t::class.java.simpleName
                     _progress.value = TrimProgress.Failed(msg)
                     notify(buildNotification(0, getString(R.string.notif_trim_failed),
                         ongoing = false, text = msg))
                 },
             )
-            finish()
+            if (!cancelRequested) finish()
         }
         return START_NOT_STICKY
     }
 
     private fun stopWork() {
+        cancelRequested = true
         Trimmer.cancel()
         _progress.value = TrimProgress.Idle
-        finish()
+        finish(remove = true)
     }
 
-    private fun finish() {
+    /** أندرويد 15 يحدُّ خدماتِ dataSync بوقتٍ يوميّ؛ يُوقَفُ العملُ ويُختَمُ فاشلاً بسببِه. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        cancelRequested = true
+        Trimmer.cancel()
+        val msg = getString(R.string.err_fgs_timeout)
+        _progress.value = TrimProgress.Failed(msg)
+        finish(remove = true)
+        notify(buildNotification(0, getString(R.string.notif_trim_failed), ongoing = false, text = msg))
+    }
+
+    /**
+     * [remove] حينَ أُوقِفَ العمل: يُزالُ الإشعارُ معه. وإلّا فُصِلَ إشعارُ النهايةِ
+     * عن الخدمةِ ليبقى خبراً يُزيحُه المستخدم.
+     */
+    private fun finish(remove: Boolean = false) {
         releaseWakeLock()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_DETACH)
-        else @Suppress("DEPRECATION") stopForeground(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(if (remove) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+        } else @Suppress("DEPRECATION") stopForeground(remove)
+        if (remove) runCatching { getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) }
         stopSelf()
     }
 
@@ -183,12 +215,15 @@ class TrimService : Service() {
         runCatching { getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n) }
     }
 
-    private fun startForegroundCompat(n: Notification) {
+    private fun startForegroundSafely(n: Notification): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, n)
         }
+        true
+    } catch (_: Throwable) {
+        false
     }
 
     private fun acquireWakeLock() {

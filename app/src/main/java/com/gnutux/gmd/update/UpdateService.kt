@@ -65,7 +65,9 @@ class UpdateService : Service() {
             ACTION_STOP -> {
                 cancelRequested = true
                 _state.value = UpdateDownload.Idle
-                finish()
+                // الإلغاءُ يُزيلُ الإشعارَ معه: فصلُه كانَ يُبقي إشعاراً دائماً بشريطٍ
+                // واقفٍ لا يُزاحُ بعدَ أن ماتت الخدمة
+                finish(remove = true)
                 return START_NOT_STICKY
             }
             ACTION_START -> Unit
@@ -75,24 +77,30 @@ class UpdateService : Service() {
         val name = intent.getStringExtra(EXTRA_NAME).orEmpty()
         val url = intent.getStringExtra(EXTRA_URL).orEmpty()
         val size = intent.getLongExtra(EXTRA_SIZE, 0L)
+        val sumsUrl = intent.getStringExtra(EXTRA_SUMS)
         if (name.isBlank() || url.isBlank()) { stopSelf(); return START_NOT_STICKY }
 
         cancelRequested = false
-        startForegroundCompat(buildNotification(0, ongoing = true))
+        // النظامُ قد يرفضُ صفةَ المقدِّمةِ فيرمي استثناءً يُسقِطُ التطبيق: يُعرَضُ فشلاً
+        if (!startForegroundSafely(buildNotification(0, ongoing = true))) {
+            _state.value = UpdateDownload.Failed(getString(R.string.err_fgs_start))
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         scope.launch {
             _state.value = UpdateDownload.Running(0, size)
             var lastNotified = 0L
             Updater.download(
                 context = applicationContext,
-                asset = Updater.Asset(name, size, url),
+                asset = Updater.Asset(name, size, url, sumsUrl),
                 isCancelled = { cancelRequested },
                 onProgress = { received, total ->
                     _state.value = UpdateDownload.Running(received, total)
                     // الخرجُ يأتي كلَّ 64 ك.ب، وتحديثُ الإشعارِ بهذا التواتر يُثقل
                     // النظامَ بلا فائدة: العينُ لا تُميّز أكثرَ من مرّةٍ في الثانية.
                     val now = System.currentTimeMillis()
-                    if (now - lastNotified >= 1000) {
+                    if (!cancelRequested && now - lastNotified >= 1000) {
                         lastNotified = now
                         val pct = if (total > 0) (received * 100 / total).toInt() else 0
                         notify(buildNotification(pct, ongoing = true))
@@ -104,23 +112,38 @@ class UpdateService : Service() {
                     notify(buildNotification(100, ongoing = false, done = true))
                 },
                 onFailure = { t ->
-                    if (cancelRequested) {
-                        _state.value = UpdateDownload.Idle
-                    } else {
+                    // ما أُلغِيَ أو أوقفَه النظامُ قد خُتِمَت حالتُه هناك فلا يُكتَبُ فوقَها
+                    if (!cancelRequested) {
                         val msg = t.message ?: t::class.java.simpleName
                         _state.value = UpdateDownload.Failed(msg)
                         notify(buildNotification(0, ongoing = false, error = msg))
                     }
                 },
             )
-            finish()
+            // ما أُلغِيَ قد خُتِمَ عندَ إلغائِه وأُزيلَ إشعارُه
+            if (!cancelRequested) finish()
         }
         return START_NOT_STICKY
     }
 
-    private fun finish() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_DETACH)
-        else @Suppress("DEPRECATION") stopForeground(false)
+    /** أندرويد 15 يحدُّ خدماتِ dataSync بوقتٍ يوميّ؛ يُوقَفُ التنزيلُ ويُختَمُ فاشلاً بسببِه. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        cancelRequested = true
+        val msg = getString(R.string.err_fgs_timeout)
+        _state.value = UpdateDownload.Failed(msg)
+        finish(remove = true)
+        notify(buildNotification(0, ongoing = false, error = msg))
+    }
+
+    /**
+     * [remove] عندَ الإلغاء: يُزالُ الإشعارُ معه. وإلّا فُصِلَ إشعارُ النهايةِ عن
+     * الخدمةِ ليبقى خبراً — «جاهزٌ للتثبيت» أو سببُ الفشل — يُزيحُه المستخدم.
+     */
+    private fun finish(remove: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(if (remove) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+        } else @Suppress("DEPRECATION") stopForeground(remove)
+        if (remove) runCatching { getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) }
         stopSelf()
     }
 
@@ -174,12 +197,15 @@ class UpdateService : Service() {
         runCatching { getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n) }
     }
 
-    private fun startForegroundCompat(n: Notification) {
+    private fun startForegroundSafely(n: Notification): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, n)
         }
+        true
+    } catch (_: Throwable) {
+        false
     }
 
     companion object {
@@ -190,6 +216,7 @@ class UpdateService : Service() {
         private const val EXTRA_NAME = "name"
         private const val EXTRA_URL = "url"
         private const val EXTRA_SIZE = "size"
+        private const val EXTRA_SUMS = "sums"
 
         private val _state = MutableStateFlow<UpdateDownload>(UpdateDownload.Idle)
         val state: StateFlow<UpdateDownload> = _state
@@ -202,6 +229,7 @@ class UpdateService : Service() {
                 .putExtra(EXTRA_NAME, asset.name)
                 .putExtra(EXTRA_URL, asset.url)
                 .putExtra(EXTRA_SIZE, asset.size)
+                .putExtra(EXTRA_SUMS, asset.sumsUrl)
             androidx.core.content.ContextCompat.startForegroundService(context, intent)
         }
 

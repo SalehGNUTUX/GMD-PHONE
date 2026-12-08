@@ -2,6 +2,7 @@ package com.gnutux.gmd
 
 import android.app.Application
 import android.util.Log
+import com.gnutux.gmd.download.MediaStoreSaver
 import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -34,6 +35,10 @@ class GmdApp : Application() {
         super.onCreate()
         instance = this
         scope.launch { initTools() }
+        // مدخلاتٌ معلَّقةٌ من تشغيلٍ قُتِلَ في منتصفِ الحفظ: مخفيّةٌ تشغلُ المساحةَ
+        // حتّى يمحوَها النظامُ بعدَ أسبوع. ولا يُمَسُّ ما أُنشِئَ بعدَ هذه اللحظة
+        val started = System.currentTimeMillis() / 1000
+        scope.launch { runCatching { MediaStoreSaver.sweepPending(this@GmdApp, started) } }
     }
 
     private fun initTools() {

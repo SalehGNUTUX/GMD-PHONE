@@ -41,6 +41,8 @@ import kotlinx.coroutines.launch
 fun TrimScreen(vm: GmdViewModel, progress: TrimProgress, onOpenGallery: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // قبلَ أندرويد 10 يُحفَظُ الناتجُ كتابةً مباشرةً، فيُطلَبُ إذنُها قبلَ القصّ
+    val storageGate = rememberStorageGate()
 
     val source by vm.trimSource.collectAsStateWithLifecycle()
     val start by vm.trimStart.collectAsStateWithLifecycle()
@@ -170,11 +172,13 @@ fun TrimScreen(vm: GmdViewModel, progress: TrimProgress, onOpenGallery: () -> Un
             } else {
                 Button(
                     onClick = {
-                        TrimService.reset()
-                        TrimService.start(
-                            context, src,
-                            com.gnutux.gmd.download.Section(startSec, endSec ?: 0),
-                        )
+                        storageGate {
+                            TrimService.reset()
+                            TrimService.start(
+                                context, src,
+                                com.gnutux.gmd.download.Section(startSec, endSec ?: 0),
+                            )
+                        }
                     },
                     enabled = ready,
                     modifier = Modifier.fillMaxWidth(),

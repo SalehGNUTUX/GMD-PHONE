@@ -39,6 +39,7 @@ import com.gnutux.gmd.download.AudioFormat
 import com.gnutux.gmd.download.DownloadService
 import com.gnutux.gmd.data.LocalePrefs
 import com.gnutux.gmd.data.Share
+import com.gnutux.gmd.download.Downloader
 import com.gnutux.gmd.download.Downloader.Kind
 import com.gnutux.gmd.download.Downloader.Phase
 import com.gnutux.gmd.download.Progress
@@ -68,9 +69,15 @@ private fun UrlField(st: SectionState, enabled: Boolean = true) {
         trailingIcon = {
             IconButton(enabled = enabled, onClick = {
                 val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clip.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                    ?.let { text -> Regex("""https?://\S+""").find(text)?.value ?: text }
-                    ?.let(st::setUrl)
+                // يُلتقَطُ الرابطُ من النصِّ المنسوخ، ولا يُلصَقُ النصُّ خاماً إن خلا من
+                // رابطِ ويب: ما ليسَ رابطاً لا يُعطى لـyt-dlp
+                val text = clip.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                val link = text?.let { Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(it)?.value }
+                when {
+                    link != null -> st.setUrl(link)
+                    !text.isNullOrBlank() -> Toast.makeText(context,
+                        context.getString(R.string.err_bad_url), Toast.LENGTH_SHORT).show()
+                }
             }) {
                 Icon(Icons.Filled.ContentPaste, stringResource(R.string.paste_from_clip))
             }
@@ -104,7 +111,9 @@ fun DownloadScreen(
     /** محاولةٌ ناجحةٌ سابقةٌ لهذا الرابط، تُعرَضُ قبلَ أن يُعادَ تنزيلُه. */
     var already by remember { mutableStateOf<com.gnutux.gmd.history.HistoryEntry?>(null) }
 
-    fun start() {
+    val storageGate = rememberStorageGate()
+
+    fun begin() {
         DownloadService.reset(if (isAudio) Kind.AUDIO else Kind.VIDEO)
         val i = st.info.value
         val sec = st.section()
@@ -121,6 +130,16 @@ fun DownloadScreen(
             playlistItems = if (pl != null) st.playlistSelection.value.sorted().toIntArray() else null,
             playlistTitle = pl?.title,
         )
+    }
+
+    fun start() {
+        // ما ليسَ رابطَ ويبٍ يُرفَضُ هنا برسالةٍ مفهومة، لا بعدَ أن تبدأَ الخدمة
+        if (!Downloader.isSupportedUrl(st.url.value)) {
+            Toast.makeText(context, context.getString(R.string.err_bad_url), Toast.LENGTH_LONG).show()
+            return
+        }
+        // وقبلَ أندرويد 10 لا حفظَ بلا إذنِ الكتابة: يُطلَبُ الآنَ لا بعدَ التنزيل
+        storageGate { begin() }
     }
 
     already?.let { previous ->
@@ -315,6 +334,7 @@ private fun FailureCard(vm: GmdViewModel, message: String) {
 
     val hint = remember(message) {
         when {
+            message.contains(Downloader.UNSUPPORTED_LINK) -> R.string.err_bad_url
             message.contains("Requested format is not available", true) -> R.string.err_no_format
             message.contains("Unsupported URL", true) ||
                 message.contains("Unable to extract", true) ||
@@ -406,6 +426,16 @@ private fun MediaPreviewCard(st: SectionState) {
             Text(stringResource(R.string.fetching_info),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+
+    // رابطٌ لا يُجلَبُ تلقائيّاً — وصلَ من تطبيقٍ آخرَ أو يُشيرُ إلى الشبكةِ المحلّيّة —
+    // فيُعرَضُ زرٌّ يطلبُ به صاحبُه معلوماتِه، وبه تُكشَفُ قائمةُ التشغيلِ أيضاً
+    val awaiting by st.awaitingFetch.collectAsStateWithLifecycle()
+    if (info == null && awaiting) {
+        OutlinedButton(onClick = st::fetchNow, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.fetch_info))
         }
         return
     }

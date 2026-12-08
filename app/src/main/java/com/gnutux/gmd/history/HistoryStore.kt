@@ -52,6 +52,8 @@ data class HistoryEntry(
     val playlistTitle: String? = null,
     val playlistRequested: Int? = null,
     val playlistSaved: Int? = null,
+    /** رابطٌ مباشرٌ من قسمِ الملفّات، لا مقطعٌ استُخرِجَ بـyt-dlp. */
+    val isFile: Boolean = false,
 ) {
     val isPlaylist: Boolean get() = playlistRequested != null
     fun toJson(): JSONObject = JSONObject().apply {
@@ -75,6 +77,7 @@ data class HistoryEntry(
         playlistTitle?.let { put("playlistTitle", it) }
         playlistRequested?.let { put("playlistRequested", it) }
         playlistSaved?.let { put("playlistSaved", it) }
+        if (isFile) put("isFile", true)
     }
 
     companion object {
@@ -102,6 +105,7 @@ data class HistoryEntry(
                 playlistRequested =
                     if (o.has("playlistRequested")) o.optInt("playlistRequested") else null,
                 playlistSaved = if (o.has("playlistSaved")) o.optInt("playlistSaved") else null,
+                isFile = o.optBoolean("isFile"),
             )
         }.getOrNull()
     }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- النسخُ الاحتياطيُّ حتّى أندرويد 11 (‏fullBackupContent).
+     يُستثنى ما يحملُ روابطَ المستخدمِ وما نزّله: سجلُّ التنزيلاتِ، وموضعُ التشغيلِ
+     وقوائمُه (عناوينُ ملفّاتٍ في الجهاز)، وأغلفةُ المقاطع. تبقى الإعداداتُ واللغة. -->
+<full-backup-content>
+    <exclude domain="file" path="history.json" />
+    <exclude domain="file" path="history.json.tmp" />
+    <exclude domain="file" path="covers/" />
+    <exclude domain="sharedpref" path="gmd_playback.xml" />
+    <exclude domain="sharedpref" path="gmd_playlists.xml" />
+</full-backup-content>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- النسخُ الاحتياطيُّ والنقلُ بينَ الأجهزةِ منذ أندرويد 12 — القواعدُ نفسُها التي في
+     backup_rules.xml: لا يخرجُ سجلُّ الروابطِ ولا ما يدلُّ على ملفّاتِ المستخدمِ من الجهاز. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="history.json" />
+        <exclude domain="file" path="history.json.tmp" />
+        <exclude domain="file" path="covers/" />
+        <exclude domain="sharedpref" path="gmd_playback.xml" />
+        <exclude domain="sharedpref" path="gmd_playlists.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="history.json" />
+        <exclude domain="file" path="history.json.tmp" />
+        <exclude domain="file" path="covers/" />
+        <exclude domain="sharedpref" path="gmd_playback.xml" />
+        <exclude domain="sharedpref" path="gmd_playlists.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -129,8 +129,13 @@ object MediaLibrary {
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
                 // ما بعد `<root>/GMD/` هو اسم مجلَّد القائمة، وما لا شيء بعده ملفٌّ مفرد
+                // وقبلَ أندرويد 10 العمودُ مسارُ الملفِّ كاملاً لا مجلَّدُه، فيُنزَعُ
+                // اسمُه أوّلاً وإلّا عُدَّ الملفُّ المفردُ مجلَّداً باسمِه
                 val folder = if (iPath >= 0 && !c.isNull(iPath)) {
-                    c.getString(iPath).substringAfter("$root/$FOLDER/", "")
+                    val raw = c.getString(iPath)
+                    val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) raw
+                              else raw.substringBeforeLast('/') + "/"
+                    dir.substringAfter("$root/$FOLDER/", "")
                         .trim('/').substringBefore('/').takeIf { it.isNotBlank() }
                 } else null
                 out += MediaEntry(

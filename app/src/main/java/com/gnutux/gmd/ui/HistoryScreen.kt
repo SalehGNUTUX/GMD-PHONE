@@ -158,7 +158,12 @@ fun HistoryScreen(
                                         Intent(Intent.ACTION_VIEW)
                                             .setDataAndType(
                                                 Uri.parse(entry.savedUri),
-                                                if (entry.isAudio) "audio/*" else "video/*",
+                                                when {
+                                                    entry.isFile -> com.gnutux.gmd.files.FileLibrary
+                                                        .mimeOf(entry.savedName.orEmpty())
+                                                    entry.isAudio -> "audio/*"
+                                                    else -> "video/*"
+                                                },
                                             )
                                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     )
@@ -279,8 +284,11 @@ private fun EntryCard(
                                 )
                             } else {
                                 append(stringResource(
-                                    if (entry.isAudio) R.string.history_kind_audio
-                                    else R.string.history_kind_video
+                                    when {
+                                        entry.isFile -> R.string.history_kind_file
+                                        entry.isAudio -> R.string.history_kind_audio
+                                        else -> R.string.history_kind_video
+                                    }
                                 ))
                             }
                             append("  ·  ")

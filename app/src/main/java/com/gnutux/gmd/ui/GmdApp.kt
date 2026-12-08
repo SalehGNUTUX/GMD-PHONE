@@ -47,7 +47,7 @@ import com.gnutux.gmd.media.TrimService
 import com.gnutux.gmd.player.PlayerService
 import com.gnutux.gmd.player.Track
 
-enum class Screen { Menu, Video, Audio, Trim, Gallery, Player, History, Info, Settings }
+enum class Screen { Menu, Video, Audio, Files, Trim, Gallery, Player, History, Info, Settings }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,10 +65,11 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
     val squareCards by vm.squareCards.collectAsStateWithLifecycle(initialValue = true)
 
     // رابطٌ وصل من ورقة المشاركة: يملأ الحقل ويقفز إلى شاشة الفيديو مباشرةً،
-    // فالمستخدم شارك الرابط ليُنزّله لا ليعيد لصقه.
+    // فالمستخدم شارك الرابط ليُنزّله لا ليعيد لصقه. ولا يُسأَلُ عنه yt-dlp حتّى
+    // يطلبَ صاحبُه ذلك: أيُّ تطبيقٍ أو صفحةٍ تستطيعُ أن تُرسِلَ إلى GMD رابطاً
     LaunchedEffect(incomingUrl) {
         incomingUrl?.let {
-            vm.video.setUrl(it)
+            vm.video.setUrl(it, fromIntent = true)
             screen = Screen.Video
             onUrlConsumed()
         }
@@ -142,6 +143,7 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                             Screen.Menu -> stringResource(R.string.app_title)
                             Screen.Video -> stringResource(R.string.video_title)
                             Screen.Audio -> stringResource(R.string.audio_title)
+                            Screen.Files -> stringResource(R.string.files_title)
                             Screen.Trim -> stringResource(R.string.trim_title)
                             Screen.Gallery -> stringResource(R.string.gallery_title)
                             Screen.Player -> stringResource(R.string.player_title)
@@ -217,6 +219,8 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                     isAudio = true, enabled = tools is ToolsState.Ready,
                     onOpenGallery = { screen = Screen.Gallery },
                 )
+                // لا يُشترَطُ جاهزيّةُ الأدوات: الرابطُ المباشرُ لا يمرُّ بـyt-dlp
+                Screen.Files -> FilesScreen(vm, progress[Downloader.Kind.FILE] ?: Progress.Idle)
                 Screen.Trim -> TrimScreen(vm, trim, onOpenGallery = { screen = Screen.Gallery })
                 Screen.Player -> PlayerScreen(player,
                     onOpenGallery = { screen = Screen.Gallery })
@@ -253,6 +257,17 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                         }
                     },
                     onRetry = { entry ->
+                    // الرابطُ المباشرُ إلى قسمِه، ولا يُكتَبُ فوقَ تنزيلٍ يجري فيه
+                    if (entry.isFile) {
+                        if (progress[Downloader.Kind.FILE] is Progress.Running) {
+                            busySection = Screen.Files
+                        } else {
+                            vm.fileUrl.value = entry.url
+                            DownloadService.reset(Downloader.Kind.FILE)
+                            screen = Screen.Files
+                        }
+                        return@HistoryScreen
+                    }
                     // إعادةُ المحاولةِ بالجودةِ نفسِها: أنفعُ ما في السجلّ، فإغلاقُ
                     // بطاقةِ الخطأِ كان يُضيعُ الرابطَ وسببَ الفشلِ معاً.
                     val kind = if (entry.isAudio) Downloader.Kind.AUDIO else Downloader.Kind.VIDEO
@@ -360,26 +375,42 @@ private fun MenuScreen(
         val desc: Int,
         val tint: Color,
     )
-    val items = listOf(
-        Item(Screen.Video, Icons.Filled.LocalMovies, R.string.menu_video, R.string.desc_video,
-            Color(0xFFDC2626)),
-        Item(Screen.Audio, Icons.Filled.MusicNote, R.string.menu_audio, R.string.desc_audio,
-            Color(0xFFEA580C)),
-        Item(Screen.Trim, Icons.Filled.ContentCut, R.string.menu_trim, R.string.desc_trim,
-            Color(0xFF059669)),
-        Item(Screen.Gallery, Icons.Filled.VideoLibrary, R.string.menu_gallery, R.string.desc_gallery,
-            Color(0xFF0D9488)),
-        // المشغّلُ بابٌ في القائمةِ لا شاشةٌ خلفَ شريطٍ سفليّ: كانَ لا يُبلَغُ إلّا
-        // بتشغيلِ مقطعٍ من المعرضِ ثمّ النقرِ على الشريط، فمن أغلقَه لم يجد طريقاً
-        // إلى ما كانَ يسمعُه
-        Item(Screen.Player, Icons.Filled.GraphicEq, R.string.player_title, R.string.desc_player,
-            Color(0xFFC026D3)),
-        Item(Screen.History, Icons.Filled.History, R.string.menu_history, R.string.desc_history,
-            Color(0xFF7C3AED)),
-        Item(Screen.Info, Icons.Filled.Info, R.string.menu_info, R.string.desc_info,
-            Color(0xFF0284C7)),
-        Item(Screen.Settings, Icons.Filled.Settings, R.string.menu_settings, R.string.desc_settings,
-            Color(0xFF52525B)),
+    // ثلاثُ مجموعاتٍ بحسبِ ما يقصدُه المستخدم، كنسخةِ الحاسوب: أن يُنزِّل، أو أن
+    // يصلَ إلى ما نزّلَه، أو أن يعملَ في ملفٍّ أو يضبطَ البرنامج. وكانت ثمانيَ بطاقاتٍ
+    // في شبكةٍ واحدةٍ لا يُعرَفُ أين يقعُ منها ما يُطلَب.
+    // و«رابط مباشر» و«ملفّاتي» بابانِ إلى قسمٍ واحد: من يحملُ رابطاً يبحثُ عنه في
+    // التنزيل، ومن يبحثُ عن ملفٍّ نزلَ يبحثُ عنه في مكتبتِه.
+    data class Group(val title: Int, val items: List<Item>)
+    val groups = listOf(
+        Group(R.string.menu_group_download, listOf(
+            Item(Screen.Video, Icons.Filled.LocalMovies, R.string.menu_video, R.string.desc_video,
+                Color(0xFFDC2626)),
+            Item(Screen.Audio, Icons.Filled.MusicNote, R.string.menu_audio, R.string.desc_audio,
+                Color(0xFFEA580C)),
+            Item(Screen.Files, Icons.Filled.Link, R.string.menu_direct, R.string.desc_direct,
+                Color(0xFF2563EB)),
+        )),
+        Group(R.string.menu_group_library, listOf(
+            Item(Screen.Gallery, Icons.Filled.VideoLibrary, R.string.menu_gallery, R.string.desc_gallery,
+                Color(0xFF0D9488)),
+            Item(Screen.Files, Icons.Filled.FolderOpen, R.string.menu_files, R.string.desc_files,
+                Color(0xFF4F46E5)),
+            // المشغّلُ بابٌ في القائمةِ لا شاشةٌ خلفَ شريطٍ سفليّ: كانَ لا يُبلَغُ إلّا
+            // بتشغيلِ مقطعٍ من المعرضِ ثمّ النقرِ على الشريط، فمن أغلقَه لم يجد طريقاً
+            // إلى ما كانَ يسمعُه
+            Item(Screen.Player, Icons.Filled.GraphicEq, R.string.player_title, R.string.desc_player,
+                Color(0xFFC026D3)),
+            Item(Screen.History, Icons.Filled.History, R.string.menu_history, R.string.desc_history,
+                Color(0xFF7C3AED)),
+        )),
+        Group(R.string.menu_group_tools, listOf(
+            Item(Screen.Trim, Icons.Filled.ContentCut, R.string.menu_trim, R.string.desc_trim,
+                Color(0xFF059669)),
+            Item(Screen.Info, Icons.Filled.Info, R.string.menu_info, R.string.desc_info,
+                Color(0xFF0284C7)),
+            Item(Screen.Settings, Icons.Filled.Settings, R.string.menu_settings, R.string.desc_settings,
+                Color(0xFF52525B)),
+        )),
     )
 
     /** مربَّعُ الأيقونةِ الملوَّن، مشترَكٌ بينَ الشكلَين. */
@@ -424,31 +455,71 @@ private fun MenuScreen(
         )
         Spacer(Modifier.height(4.dp))
 
-        if (square) {
-            // مربَّعانِ في كلِّ صفّ. والصفوفُ مبنيّةٌ باليدِ لا بشبكةٍ كسولة: الشاشةُ
-            // داخلَ تمريرٍ واحدٍ في القشرة، وارتفاعُ الشبكةِ غيرُ محدودٍ فيه فينهارُ
-            // قياسُها.
-            items.chunked(2).forEach { pair ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    pair.forEach { item ->
-                        ElevatedCard(
-                            onClick = { onPick(item.screen) },
-                            modifier = Modifier.weight(1f).aspectRatio(1f),
-                        ) {
-                            Column(
-                                Modifier.fillMaxSize().padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+        groups.forEach { group ->
+            val items = group.items
+            // عنوانُ المجموعةِ وخطٌّ يمتدُّ بعدَه، كما في نسخةِ الحاسوب
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    stringResource(group.title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider(Modifier.weight(1f))
+            }
+            if (square) {
+                // مربَّعانِ في كلِّ صفّ. والصفوفُ مبنيّةٌ باليدِ لا بشبكةٍ كسولة: الشاشةُ
+                // داخلَ تمريرٍ واحدٍ في القشرة، وارتفاعُ الشبكةِ غيرُ محدودٍ فيه فينهارُ
+                // قياسُها.
+                items.chunked(2).forEach { pair ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        pair.forEach { item ->
+                            ElevatedCard(
+                                onClick = { onPick(item.screen) },
+                                modifier = Modifier.weight(1f).aspectRatio(1f),
                             ) {
-                                IconTile(item, 44)
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    stringResource(item.label),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
+                                Column(
+                                    Modifier.fillMaxSize().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    IconTile(item, 44)
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        stringResource(item.label),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (item.screen == Screen.Player && nowPlaying != null)
+                                            nowPlaying else stringResource(item.desc),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        // صفٌّ فيه عنصرٌ واحد: يبقى المربَّعُ مربَّعاً ولا يمتدُّ عرضَ الشاشة
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            } else {
+                items.forEach { item ->
+                    ElevatedCard(onClick = { onPick(item.screen) }, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            IconTile(item, 40)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(stringResource(item.label),
+                                    style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     if (item.screen == Screen.Player && nowPlaying != null)
                                         nowPlaying else stringResource(item.desc),
@@ -457,30 +528,6 @@ private fun MenuScreen(
                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                        }
-                    }
-                    // صفٌّ فيه عنصرٌ واحد: يبقى المربَّعُ مربَّعاً ولا يمتدُّ عرضَ الشاشة
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-        } else {
-            items.forEach { item ->
-                ElevatedCard(onClick = { onPick(item.screen) }, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        IconTile(item, 40)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(stringResource(item.label),
-                                style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                if (item.screen == Screen.Player && nowPlaying != null)
-                                    nowPlaying else stringResource(item.desc),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                 }

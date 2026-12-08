@@ -47,9 +47,12 @@ data class PlaylistInfo(
      * يأتي من الشبكةِ فقد يحملُ أيّاً منها — وقد يكونُ فارغاً أصلاً.
      */
     fun folderName(): String {
+        // والنقاطُ في الطرفَين تُقَصُّ أيضاً: `..` اسماً يصعدُ بالمسارِ خارجَ GMD،
+        // واسمٌ يبدأُ بنقطةٍ مجلَّدٌ مخفيٌّ لا يراه عارضُ الملفّات
         val cleaned = title.replace(Regex("""[/\\:*?"<>|\r\n]"""), " ")
             .replace(Regex("""\s+"""), " ").trim().take(60)
-        return cleaned.ifBlank { "playlist" }
+            .trim { it == '.' || it.isWhitespace() }
+        return cleaned.takeUnless { it.isBlank() || it == "." || it == ".." } ?: "playlist"
     }
 }
 
@@ -156,8 +159,11 @@ object Downloader {
         File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "staging/$name")
             .apply { mkdirs() }
 
-    /** نوعُ المهمّة: قسمانِ مستقلّانِ في الواجهةِ يعملانِ معاً. */
-    enum class Kind { VIDEO, AUDIO }
+    /**
+     * نوعُ المهمّة: أقسامٌ مستقلّةٌ في الواجهةِ تعملُ معاً. و[FILE] رابطٌ مباشرٌ يُنزَّلُ
+     * كما هو بلا yt-dlp ويُحفَظُ في `Download/GMD`.
+     */
+    enum class Kind { VIDEO, AUDIO, FILE }
 
     val Job.kind: Kind get() = if (this is Job.Audio) Kind.AUDIO else Kind.VIDEO
 
@@ -269,11 +275,15 @@ object Downloader {
             try {
                 val out = stagingDir(context, if (job is Job.Audio) "audio" else "video")
                 out.listFiles()?.forEach { it.delete() }   // بقايا محاولةٍ سابقة
+                stagings[processId] = out
                 val failure = Failure()
 
                 // الاقتصاصُ لا معنى له في قائمةِ تشغيل: حدٌّ زمنيٌّ واحدٌ لا يصلح
                 // لمقاطعَ مختلفةِ الطول
                 val section = job.section?.takeIf { it.valid && job.playlist == null }
+
+                // رابطٌ مرفوضٌ يسقطُ هنا برسالتِه، لا بعدَ محاولةٍ تبتلعُ سببَها
+                sanitize(job.url)
 
                 // المسلك الأوّل: نطلب من الخادم الجزءَ وحدَه فلا يُنزَّل ما لا يُراد،
                 // وهو على الهاتف توفيرٌ حقيقيّ في البيانات والوقت معاً.
@@ -281,7 +291,9 @@ object Downloader {
                     attempt(context, job, section, processId, out, failure, onProgress, onFileReady)
                 // قبلَ الحكمِ على المحاولةِ الأولى: سقوطُها قتلاً ليس سقوطَها فشلاً
                 stopIfCancelled(processId)
-                if (first.isNotEmpty()) {
+                // وما سُلِّمَ أثناءَ العملِ نجاحٌ وإن خلت القائمةُ الأخيرة: قائمةٌ سقطَ
+                // آخرُ عناصرِها كانت تُعَدُّ فاشلةً كلَّها وقد حُفِظَ ما قبلَه في المعرض
+                if (first.isNotEmpty() || failure.delivered > 0) {
                     return@runCatching if (section != null)
                         listOf(trim(context, first.first(), section, processId))
                     else first
@@ -324,9 +336,36 @@ object Downloader {
      */
     fun cancel(processId: String) {
         cancelled.add(processId)
+        // أبناءُ yt-dlp يُجمَعونَ **قبلَ** قتلِه: المكتبةُ تقتلُ عمليّةَ بايثون وحدَها،
+        // فيبقى ffmpeg الذي شغّلَه يتيماً يكتبُ في مجلَّدِ العملِ دقائقَ بعدَ الإلغاء
+        val orphans = stagings[processId]?.let { runCatching { workersOf(it) }.getOrNull() }.orEmpty()
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
         runCatching { trimmers.remove(processId)?.destroy() }
+        orphans.forEach { pid -> runCatching { android.os.Process.killProcess(pid) } }
     }
+
+    /**
+     * عمليّاتُ التطبيقِ التي تعملُ في مجلَّدِ العملِ هذا: بايثون نفسُه — في وسائطِه
+     * `-o` بمسارِ المجلَّد — وffmpeg الذي يكتبُ ناتجَه فيه.
+     *
+     * والتمييزُ بالمجلَّدِ لا بقرابةِ العمليّات: لكلِّ مهمّةٍ مجلَّدُها، فلا يُقتَلُ
+     * ffmpeg تنزيلٍ آخرَ يجري في القسمِ الثاني. و`/proc` لا يُري التطبيقَ إلّا
+     * عمليّاتِه، و`killProcess` لا يقتلُ إلّا ما كانَ من مستخدمِه.
+     */
+    private fun workersOf(dir: File): List<Int> {
+        val marker = dir.absolutePath + "/"
+        val self = android.os.Process.myPid()
+        return File("/proc").listFiles().orEmpty().mapNotNull { d ->
+            val pid = d.name.toIntOrNull() ?: return@mapNotNull null
+            if (pid == self) return@mapNotNull null
+            val cmd = runCatching { File(d, "cmdline").readBytes() }.getOrNull()
+                ?: return@mapNotNull null
+            pid.takeIf { String(cmd).replace('\u0000', ' ').contains(marker) }
+        }
+    }
+
+    /** مجلَّدُ عملِ كلِّ مهمّةٍ جارية، ليُعرَفَ به ما شغّلَته من عمليّات. */
+    private val stagings = ConcurrentHashMap<String, File>()
 
     private class Cancelled : Exception("cancelled")
 
@@ -343,6 +382,7 @@ object Downloader {
 
     private fun release(processId: String) {
         cancelled.remove(processId)
+        stagings.remove(processId)
         trimmers.remove(processId)
     }
 
@@ -352,7 +392,11 @@ object Downloader {
      * وهو صندوقٌ لكلِّ مهمّةٍ لا حقلٌ في الكائنِ المفرد: مهمّتانِ تجريانِ معاً كانتا
      * تتشاركانِ حقلاً واحداً، فيُنسَبُ خطأُ إحداهما إلى الأخرى.
      */
-    private class Failure { @Volatile var message: String? = null }
+    private class Failure {
+        @Volatile var message: String? = null
+        /** عددُ ما سُلِّمَ أثناءَ العملِ عبرَ `onFileReady`؛ لا يعودُ في القائمةِ الأخيرة. */
+        @Volatile var delivered: Int = 0
+    }
 
     /** محاولةُ تنزيلٍ واحدة؛ تُعيد الملفّاتِ الناتجةَ أو قائمةً فارغةً إن فشلت. */
     private fun attempt(
@@ -437,6 +481,8 @@ object Downloader {
         } catch (e: Throwable) {
             failure.message = e.message ?: e::class.java.name
             emptyList()
+        } finally {
+            failure.delivered = delivered.size
         }
     }
 
@@ -513,8 +559,71 @@ object Downloader {
         runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
     }
 
-    /** يمنع رابطاً يبدأ بشَرطة من أن يُقرأ خياراً، ويقصّ الفراغ المحيط. */
-    private fun sanitize(url: String): String = url.trim().removePrefix("-")
+    /**
+     * يمنع رابطاً يبدأ بشَرطة من أن يُقرأ خياراً، ويقصّ الفراغ المحيط.
+     *
+     * و`removePrefix` كانَ يُزيلُ شرطةً واحدة، فـ`--exec` يصيرُ `-exec` ويبقى خياراً.
+     * والقصُّ وحدَه لا يكفي: yt-dlp يقبلُ مساراتٍ محلّيّةً ومخطَّطاتٍ غيرَ الويب، فلا
+     * يمرُّ إلّا `http://` و`https://`.
+     */
+    private fun sanitize(url: String): String {
+        val cleaned = url.trim().trimStart('-').trim()
+        if (!isSupportedUrl(cleaned)) throw UnsupportedLink()
+        return cleaned
+    }
+
+    /** علامةٌ ثابتةٌ في رسالةِ الرفض، تقرؤها الواجهةُ فتعرضُ نصَّها المترجَم. */
+    const val UNSUPPORTED_LINK = "unsupported link: only http:// and https:// addresses are accepted"
+
+    class UnsupportedLink : IllegalArgumentException(UNSUPPORTED_LINK)
+
+    private val WEB_URL = Regex("""^https?://[^\s/?#@]+(?:[/?#]\S*)?$""", RegexOption.IGNORE_CASE)
+
+    /** أهو رابطُ ويبٍ يُعطى لـyt-dlp؟ بلا شرطةٍ بادئةٍ ولا مخطَّطٍ غيرِ `http(s)`. */
+    fun isSupportedUrl(url: String): Boolean = WEB_URL.matches(url.trim())
+
+    /**
+     * أيُشيرُ الرابطُ إلى الجهازِ نفسِه أو إلى شبكتِه المحلّيّة؟
+     *
+     * رابطٌ يصلُ بالمشاركةِ لا يُسأَلُ عنه yt-dlp من تلقائِه إن كانَ كذلك: صفحةٌ
+     * ما تستطيعُ أن تُرسِلَ إلى GMD رابطاً إلى الموجِّهِ أو إلى خدمةٍ على الهاتفِ نفسِه
+     * فيطرقَه نيابةً عنها. والفحصُ نصّيٌّ لا استعلامُ أسماء، فلا يُطرَقُ شيءٌ لأجلِه.
+     */
+    fun isPrivateHost(url: String): Boolean {
+        val host = runCatching { android.net.Uri.parse(url.trim()).host }.getOrNull()
+            ?.trim('[', ']')?.trimEnd('.')?.lowercase() ?: return true
+        if (host.isEmpty()) return true
+        if (host == "localhost" || host.endsWith(".localhost")) return true
+        if (':' in host) {
+            // IPv6: الحلقةُ والمحلّيُّ الرابطُ والفريدُ المحلّيّ، والمُعيَّنُ من IPv4
+            if (host == "::1" || host == "::" ) return true
+            if (host.startsWith("fe8") || host.startsWith("fe9") ||
+                host.startsWith("fea") || host.startsWith("feb")) return true
+            if (host.startsWith("fc") || host.startsWith("fd")) return true
+            val mapped = host.substringAfterLast(':')
+            return '.' in mapped && isPrivateIpv4(mapped) != false
+        }
+        // اسمٌ بلا نقطةٍ اسمُ جهازٍ في الشبكةِ المحلّيّة (`router`) أو عددٌ يُقرَأُ عنواناً
+        if ('.' !in host) return true
+        return isPrivateIpv4(host) == true
+    }
+
+    /**
+     * `true` لعنوانٍ خاصّ، و`false` لعامّ، و`null` إن لم يكن عنوانَ IPv4 أصلاً.
+     * والصيغُ الغريبةُ (‏`0x7f.1` و`017.0.0.1`) تُعَدُّ خاصّةً: بايثون يقبلُها عنواناً.
+     */
+    private fun isPrivateIpv4(host: String): Boolean? {
+        val labels = host.split('.')
+        if (labels.any { !Regex("""^(0x[0-9a-f]*|\d+)$""").matches(it) }) return null
+        if (labels.size != 4 || labels.any { it.startsWith("0x") || (it.length > 1 && it.startsWith("0")) }) return true
+        val b = labels.map { it.toIntOrNull() ?: return true }
+        if (b.any { it > 255 }) return true
+        return b[0] == 127 || b[0] == 10 || b[0] == 0 ||
+            (b[0] == 172 && b[1] in 16..31) ||
+            (b[0] == 192 && b[1] == 168) ||
+            (b[0] == 169 && b[1] == 254) ||
+            (b[0] == 100 && b[1] in 64..127)
+    }
 
     private fun formatDuration(seconds: Int?): String {
         val s = seconds ?: return "—"
