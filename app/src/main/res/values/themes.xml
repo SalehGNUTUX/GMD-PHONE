@@ -6,6 +6,6 @@
         <item name="android:statusBarColor">@color/gmd_background</item>
         <item name="android:navigationBarColor">@color/gmd_background</item>
         <item name="android:windowBackground">@color/gmd_background</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
     </style>
 </resources>
