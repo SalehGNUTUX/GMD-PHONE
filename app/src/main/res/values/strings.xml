@@ -181,8 +181,6 @@
     <string name="gallery_singles">Single files</string>
     <string name="history_running">Running</string>
     <string name="history_open_section">Open the section</string>
-    <string name="history_busy_title">The section is busy</string>
-    <string name="history_busy_message">A download is running in this section. Putting a new link here would hide its progress and what its playlist has finished, while it keeps running in the background. Open the section to watch it, or wait for it to finish and try again.</string>
     <string name="already_title">Already downloaded</string>
     <string name="already_message">This link was downloaded before and it succeeded. Download it again?</string>
     <string name="already_again">Download again</string>
@@ -275,7 +273,6 @@
     <string name="files_cat_archives">Archives</string>
     <string name="files_cat_images">Images</string>
     <string name="files_cat_packages">Apps &amp; packages</string>
-    <string name="files_cat_media">Media</string>
     <string name="files_cat_other">Other</string>
     <string name="files_all">All</string>
     <string name="files_no_ext">No extension</string>
@@ -296,4 +293,46 @@
     <string name="err_http">The server answered with code %1$s</string>
     <string name="err_no_space">Not enough free space on the device</string>
     <string name="err_incomplete">The download stopped before the end. Try again.</string>
+
+    <!-- 26.12.2 -->
+    <string name="tasks_title">Task monitor</string>
+    <string name="desc_tasks">Running, waiting and finished, with details</string>
+    <string name="tasks_summary">%1$d running · %2$d waiting</string>
+    <string name="tasks_empty">No tasks yet</string>
+    <string name="tasks_empty_hint">Every download you start shows here with its progress and actions.</string>
+    <string name="tasks_active">Active</string>
+    <string name="tasks_done">Done</string>
+    <string name="tasks_stopped">Stopped</string>
+    <string name="tasks_all_types">All types</string>
+    <string name="tasks_none_here">No tasks match</string>
+    <string name="tasks_unqueue">Remove from queue</string>
+    <string name="tasks_waiting_n">%1$d waiting</string>
+    <string name="history_queued">Waiting</string>
+    <string name="queue_add">Add to queue</string>
+    <string name="queue_added">Added to the queue; starts after the current one</string>
+    <string name="queue_hint">Paste another link to add it to the queue.</string>
+    <string name="shrink_title">Reduce size</string>
+    <string name="desc_shrink">Smaller video or audio for sharing</string>
+    <string name="shrink_pick_title">Choose a file</string>
+    <string name="shrink_hint">From GMD or any file on your device. The original is kept: the result is a new file in the gallery.</string>
+    <string name="shrink_light">Light</string>
+    <string name="shrink_medium">Medium</string>
+    <string name="shrink_strong">Strong</string>
+    <string name="shrink_by_size">Exact size</string>
+    <string name="shrink_light_desc">Up to 1080p, barely visible difference.</string>
+    <string name="shrink_medium_desc">Up to 720p, good for most sharing.</string>
+    <string name="shrink_strong_desc">Up to 480p, smallest and less sharp.</string>
+    <string name="shrink_target">Target size</string>
+    <string name="shrink_action">Reduce</string>
+    <string name="shrink_running">Reducing… %1$d%%</string>
+    <string name="shrink_slow_note">The phone re-encodes the file, so a long clip can take minutes. You can leave the app.</string>
+    <string name="shrink_wait_trim">A trim is running. Wait for it to finish.</string>
+    <string name="shrink_already_small">The file is already small: reducing would not make it smaller.</string>
+    <string name="shrink_target_small">That size is too small for a usable file. Enter a larger one.</string>
+    <string name="shrink_result">%1$s → %2$s (%3$d%% smaller)</string>
+    <string name="notif_shrinking">Reducing size</string>
+    <string name="notif_shrink_done">Size reduced</string>
+    <string name="notif_shrink_failed">Could not reduce size</string>
+    <string name="settings_connections">Download connections</string>
+    <string name="settings_connections_desc">The file is split between them for speed. Choose 1 if a server refuses or the network is weak.</string>
 </resources>

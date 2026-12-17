@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import com.gnutux.gmd.MainActivity
 import com.gnutux.gmd.R
 import com.gnutux.gmd.data.LocalePrefs
+import com.gnutux.gmd.data.Settings
 import com.gnutux.gmd.download.Downloader.Kind
 import com.gnutux.gmd.download.Downloader.Phase
 import com.gnutux.gmd.files.FileFetcher
@@ -29,6 +30,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -84,7 +86,11 @@ data class JobInfo(
     val playlistItems: List<Int>,
     val sectionStart: Int?,
     val sectionEnd: Int?,
+    val title: String? = null,
 )
+
+/** طلبٌ ينتظرُ أن يفرغَ قسمُه. */
+data class QueuedJob(val entryId: Long, val kind: Kind, val url: String, val title: String?)
 
 /**
  * خدمة مُقدِّمة تُنفّذ التنزيل.
@@ -141,6 +147,44 @@ class DownloadService : Service() {
     private val runners = ConcurrentHashMap<Kind, Runner>()
 
     /**
+     * ما ينتظرُ دورَه: رابطٌ ثانٍ في قسمٍ يعملُ لا يُرفَضُ ولا يزاحمُ الجاري، بل يبدأُ بعدَه.
+     * ولا يُمَسُّ إلّا من الخيطِ الرئيس، وصورتُه للواجهةِ في [queued].
+     */
+    private val waiting = ArrayDeque<Triple<Long, Kind, Intent>>()
+
+    private fun publishQueue() {
+        _queued.value = waiting.map { (id, kind, i) ->
+            QueuedJob(id, kind, i.getStringExtra(EXTRA_URL).orEmpty(),
+                i.getStringExtra(EXTRA_PL_TITLE) ?: i.getStringExtra(EXTRA_TITLE))
+        }
+    }
+
+    private fun dropQueued(match: (Long) -> Boolean) {
+        val gone = waiting.filter { match(it.first) }
+        if (gone.isEmpty()) return
+        waiting.removeAll(gone.toSet())
+        publishQueue()
+        gone.forEach { (id, _, _) ->
+            writeAsync { HistoryStore.update(applicationContext, id) { it.copy(outcome = Outcome.CANCELLED) } }
+        }
+    }
+
+    /** فرغَ القسم: يبدأُ التالي فيه، وإلّا نُظِرَ أتُوقَفُ الخدمة. */
+    private fun advance(kind: Kind) {
+        val next = waiting.firstOrNull { it.second == kind }
+        if (next != null && !runners.containsKey(kind)) {
+            waiting.remove(next)
+            publishQueue()
+            begin(next.third, next.first, kind, queued = true)
+        }
+        stopIfDone()
+    }
+
+    private var lastId = 0L
+    /** معرِّفٌ بالوقتِ لا يتكرّرُ ولو وصلَ طلبانِ في اللحظةِ نفسِها. */
+    private fun newId(): Long = maxOf(System.currentTimeMillis(), lastId + 1).also { lastId = it }
+
+    /**
      * أَما زالت هذه المهمّةُ صاحبةَ قسمِها؟
      *
      * وهو الحارسُ الذي كانَ ينقصُ زرَّ الإلغاء: `stopWork` كانَ يضعُ [Progress.Idle]
@@ -171,7 +215,16 @@ class DownloadService : Service() {
                 val kind = intent.getStringExtra(EXTRA_KIND)?.let { runCatching { Kind.valueOf(it) }.getOrNull() }
                 // «أوقِف الكلّ» لا يمسُّ قسماً لا يعمل: حالةُ اكتمالِه أو فشلِه تبقى لصاحبِه
                 if (kind != null) stopWork(kind)
-                else runners.keys.toList().ifEmpty { stopIfDone(); emptyList() }.forEach { stopWork(it) }
+                else {
+                    dropQueued { true }
+                    runners.keys.toList().ifEmpty { stopIfDone(); emptyList() }.forEach { stopWork(it) }
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_UNQUEUE -> {
+                val id = intent.getLongExtra(EXTRA_ID, 0L)
+                dropQueued { it == id }
+                stopIfDone()
                 return START_NOT_STICKY
             }
             ACTION_START -> Unit
@@ -182,17 +235,35 @@ class DownloadService : Service() {
         val isFile = intent.getBooleanExtra(EXTRA_IS_FILE, false)
         val isAudio = !isFile && intent.getBooleanExtra(EXTRA_IS_AUDIO, false)
         val kind = when { isFile -> Kind.FILE; isAudio -> Kind.AUDIO; else -> Kind.VIDEO }
-        val choice = intent.getStringExtra(EXTRA_CHOICE).orEmpty()
-        // مهمّةٌ جاريةٌ في القسمِ نفسِه لا تُستبدَلُ من تحتِها: الواجهةُ تُعطّلُ الزرَّ
-        // ما دامت تعمل، وطلبٌ ثانٍ لا يأتي إلّا من إشعارٍ قديمٍ أو نقرةٍ مكرّرة
-        if (url.isBlank() || runners.containsKey(kind)) { settleForeground(); return START_NOT_STICKY }
+        if (url.isBlank()) { settleForeground(); return START_NOT_STICKY }
+        val id = newId()
+        // مهمّةٌ جاريةٌ في القسمِ نفسِه لا تُستبدَلُ من تحتِها: يُصَفُّ الطلبُ بعدَها.
+        // ونقرةٌ مكرّرةٌ على الرابطِ نفسِه بخياراتِه نفسِها لا تُصَفُّ مرّتَين
+        if (runners.containsKey(kind)) {
+            startForegroundSafely()
+            fun same(i: Intent) = i.getStringExtra(EXTRA_URL) == url &&
+                i.getStringExtra(EXTRA_CHOICE) == intent.getStringExtra(EXTRA_CHOICE) &&
+                i.getIntExtra(EXTRA_START, -1) == intent.getIntExtra(EXTRA_START, -1)
+            if (waiting.none { it.second == kind && same(it.third) }) {
+                waiting.addLast(Triple(id, kind, Intent(intent)))
+                publishQueue()
+                openRecord(id, attemptOf(intent), Outcome.QUEUED)
+            }
+            return START_NOT_STICKY
+        }
+        begin(intent, id, kind, queued = false)
+        return START_NOT_STICKY
+    }
+
+    private fun attemptOf(intent: Intent): Attempt {
+        val isFile = intent.getBooleanExtra(EXTRA_IS_FILE, false)
 
         // تُلتقَط الآن لأنّ `intent` لا يبقى متاحاً داخل المهمّة المتزامنة
-        val attempt = Attempt(
-            url = url,
-            isAudio = isAudio,
+        return Attempt(
+            url = intent.getStringExtra(EXTRA_URL).orEmpty(),
+            isAudio = !isFile && intent.getBooleanExtra(EXTRA_IS_AUDIO, false),
             isFile = isFile,
-            choice = choice,
+            choice = intent.getStringExtra(EXTRA_CHOICE).orEmpty(),
             container = intent.getStringExtra(EXTRA_CONTAINER),
             title = intent.getStringExtra(EXTRA_TITLE),
             uploader = intent.getStringExtra(EXTRA_UPLOADER),
@@ -208,6 +279,14 @@ class DownloadService : Service() {
             },
             playlistTitle = intent.getStringExtra(EXTRA_PL_TITLE),
         )
+    }
+
+    /** يبدأُ مهمّةً في قسمٍ فارغ. و[queued] إن كانت في الطابورِ فلها مدخلٌ في السجلّ. */
+    private fun begin(intent: Intent, id: Long, kind: Kind, queued: Boolean) {
+        val attempt = attemptOf(intent)
+        val url = attempt.url
+        val choice = attempt.choice
+        val isAudio = attempt.isAudio
 
         // أندرويد 12 فما فوق قد يرفضُ صفةَ المقدِّمةِ (طلبٌ من الخلفيّةِ، أو استُنفِدَت
         // حصّةُ dataSync في أندرويد 15) فيرمي استثناءً يُسقِطُ التطبيقَ كلَّه. يُعرَضُ
@@ -216,19 +295,27 @@ class DownloadService : Service() {
             val msg = getString(R.string.err_fgs_start)
             setProgress(kind, Progress.Failed(msg))
             notifyTerminal(kind, getString(R.string.notif_failed), msg)
+            if (queued) writeAsync {
+                HistoryStore.update(applicationContext, id) { it.copy(outcome = Outcome.FAILED, error = msg) }
+            }
+            if (runners.isEmpty()) dropQueued { true }
             stopIfDone()
-            return START_NOT_STICKY
+            return
         }
 
-        val now = System.currentTimeMillis()
-        val processId = "${kind.name}-$now"
-        val runner = Runner(processId, attempt, entryId = now)
+        if (runners.isEmpty()) Downloader.sweepStaging(this)
+        val processId = "${kind.name}-$id"
+        val runner = Runner(processId, attempt, entryId = id)
         runners[kind] = runner
         // المحاولةُ تدخلُ السجلَّ الآنَ موسومةً «سارية»، لا عندَ نهايتِها: كانَ
         // المستخدمُ يفتحُ السجلَّ وتنزيلٌ يجري فلا يجدُ له أثراً
-        openRecord(runner)
+        if (queued) writeAsync {
+            HistoryStore.update(applicationContext, id) { it.copy(outcome = Outcome.RUNNING) }
+        } else openRecord(id, attempt, Outcome.RUNNING)
+        cancelTerminal(kind)
         store(kind, JobInfo(
-            entryId = now,
+            entryId = id,
+            title = attempt.playlistTitle ?: attempt.title,
             url = url,
             choice = choice,
             container = attempt.container,
@@ -240,7 +327,7 @@ class DownloadService : Service() {
 
         acquireWakeLock()
 
-        if (isFile) { runFile(kind, runner); return START_NOT_STICKY }
+        if (kind == Kind.FILE) { runFile(kind, runner); return }
 
         val job: Job = if (isAudio) {
             Job.Audio(url,
@@ -268,9 +355,14 @@ class DownloadService : Service() {
             val ready = Channel<java.io.File>(Channel.UNLIMITED)
             val savedEarly = java.util.concurrent.atomic.AtomicInteger(0)
             val lastEarly = java.util.concurrent.atomic.AtomicReference<MediaStoreSaver.Saved?>(null)
+            val bytesEarly = java.util.concurrent.atomic.AtomicLong(0)
+            val toMp4 = job is Job.Video && job.container == VideoFormat.MP4
             val saver = launch {
-                for (f in ready) {
+                for (raw in ready) {
+                    val f = if (toMp4 && live(kind, runner))
+                        Downloader.universal(applicationContext, raw, processId, {}, early = true) else raw
                     MediaStoreSaver.save(applicationContext, f, isAudio, folder).onSuccess {
+                        bytesEarly.addAndGet(it.bytes)
                         // الغلافُ نزلَ صورةً إلى جانبِ المقطع: يُتبنّى الآنَ وقد
                         // صارَ للمقطعِ عنوانٌ في المعرضِ يُربَطُ به
                         if (isAudio) CoverStore.adopt(applicationContext, f, it.uri)
@@ -280,7 +372,7 @@ class DownloadService : Service() {
                 }
             }
 
-            val result = Downloader.run(
+            suspend fun attemptRun() = Downloader.run(
                 applicationContext, job, processId,
                 onProgress = { percent, eta, line ->
                     Downloader.Watch.phaseOf(line)?.let { phase = it }
@@ -291,7 +383,20 @@ class DownloadService : Service() {
                     }
                 },
                 onFileReady = { ready.trySend(it) },
+                connections = Settings(applicationContext).connections.first(),
+                onConvert = { percent ->
+                    if (live(kind, runner)) {
+                        setProgress(kind, Progress.Running(percent, -1, "", Phase.CONVERTING, item, itemCount))
+                        notifyOngoing()
+                    }
+                },
             )
+            var result = attemptRun()
+            // نسخةُ yt-dlp المشحونةُ تقدُمُ أسرعَ من التطبيقِ فيردُّها يوتيوب بـ403. فتُحدَّثُ
+            // مرّةً ويُعادُ الطلب، بدلَ أن يُترَكَ صاحبُه أمامَ رسالةٍ وزرّ
+            if (result.isFailure && live(kind, runner) && savedEarly.get() == 0 && refreshTool(result)) {
+                if (live(kind, runner)) result = attemptRun()
+            }
             ready.close()
             saver.join()
 
@@ -312,12 +417,13 @@ class DownloadService : Service() {
                     // لأنّ مجلَّدَ العملِ فرغَ منه.
                     var saved: MediaStoreSaver.Saved? = lastEarly.get()
                     var count = savedEarly.get()
+                    var bytes = bytesEarly.get()
                     var lastError: Throwable? = null
                     files.forEach { f ->
                         MediaStoreSaver.save(applicationContext, f, isAudio, folder).fold(
                             onSuccess = {
                                 if (isAudio) CoverStore.adopt(applicationContext, f, it.uri)
-                                saved = it; count++
+                                saved = it; count++; bytes += it.bytes
                             },
                             onFailure = { lastError = it },
                         )
@@ -328,9 +434,9 @@ class DownloadService : Service() {
                     } else {
                         val name = if (count > 1) (attempt.playlistTitle ?: s.relativePath)
                                    else s.displayName
-                        closeRecord(runner, Outcome.SUCCESS, null, s.uri.toString(), name, s.relativePath, count)
+                        closeRecord(runner, Outcome.SUCCESS, null, s.uri.toString(), name, s.relativePath, count, bytes)
                         setProgress(kind, Progress.Done(name, s.relativePath, s.uri.toString(), count))
-                        notifyTerminal(kind, getString(R.string.notif_done), name)
+                        notifyTerminal(kind, getString(R.string.notif_done), name, s.takeIf { count == 1 })
                     }
                 },
                 onFailure = { fail(kind, runner, it) },
@@ -338,19 +444,12 @@ class DownloadService : Service() {
             // ختامُ المهمّةِ في الخيطِ الرئيس، حيثُ يُبدَأُ غيرُها: كانَ يجري هنا في
             // خيطِ العمل، فقد يُسأَلُ «أفرغَت المهامّ؟» ومهمّةٌ جديدةٌ تُسجَّلُ في
             // اللحظةِ نفسِها، فتُوقَفُ الخدمةُ من تحتِها
+            Downloader.dropStaging(applicationContext, runner.processId)
             withContext(Dispatchers.Main) {
                 runners.remove(kind, runner)
-                stopIfDone()
+                advance(kind)
             }
         }
-        return START_NOT_STICKY
-    }
-
-    /** مجلَّدُ العملِ لكلِّ قسم، فلا يمحو قسمٌ ما نزّلَه غيرُه. */
-    private fun stagingName(kind: Kind) = when (kind) {
-        Kind.AUDIO -> "audio"
-        Kind.VIDEO -> "video"
-        Kind.FILE -> "file"
     }
 
     /**
@@ -363,8 +462,9 @@ class DownloadService : Service() {
             setProgress(kind, Progress.Running(0f, -1, ""))
             val result = FileFetcher.fetch(
                 runner.attempt.url,
-                Downloader.stagingDir(applicationContext, stagingName(kind)),
+                Downloader.stagingDir(applicationContext, runner.processId),
                 runner.processId,
+                Settings(applicationContext).connections.first(),
             ) { percent, eta, done, total ->
                 if (live(kind, runner)) {
                     setProgress(kind, Progress.Running(
@@ -380,9 +480,10 @@ class DownloadService : Service() {
                     notifyOngoing(force = true)
                     MediaStoreSaver.saveDownload(applicationContext, file).fold(
                         onSuccess = { s ->
-                            closeRecord(runner, Outcome.SUCCESS, null, s.uri.toString(), s.displayName, s.relativePath)
+                            closeRecord(runner, Outcome.SUCCESS, null, s.uri.toString(), s.displayName, s.relativePath,
+                                bytes = s.bytes)
                             setProgress(kind, Progress.Done(s.displayName, s.relativePath, s.uri.toString()))
-                            notifyTerminal(kind, getString(R.string.notif_done), s.displayName)
+                            notifyTerminal(kind, getString(R.string.notif_done), s.displayName, s)
                         },
                         onFailure = {
                             file.delete()
@@ -392,11 +493,25 @@ class DownloadService : Service() {
                 },
                 onFailure = { fail(kind, runner, it) },
             )
+            Downloader.dropStaging(applicationContext, runner.processId)
             withContext(Dispatchers.Main) {
                 runners.remove(kind, runner)
-                stopIfDone()
+                advance(kind)
             }
         }
+    }
+
+    /** يُحدِّثُ yt-dlp إن كانَ العطبُ ممّا يُصلِحُه ذلك. يُعيدُ `true` إن تبدّلت النسخة. */
+    private suspend fun refreshTool(result: Result<*>): Boolean {
+        val message = result.exceptionOrNull()?.message ?: return false
+        if (!STALE_TOOL.containsMatchIn(message)) return false
+        // قسمٌ آخرُ يعملُ بالنسخةِ نفسِها: لا تُبدَّلُ من تحتِه
+        if (runners.keys.count { it != Kind.FILE } > 1) return false
+        val settings = Settings(applicationContext)
+        if (System.currentTimeMillis() - settings.lastToolUpdate.first() < TOOL_INTERVAL_MS) return false
+        val status = Downloader.updateYtDlp(applicationContext).getOrNull() ?: return false
+        settings.markToolUpdated()
+        return !status.equals("UNCHANGED", ignoreCase = true) && !status.startsWith("ALREADY", ignoreCase = true)
     }
 
     /** «12.4 MB / 80.0 MB» — بأرقامٍ لاتينيّةٍ في كلِّ لغة. */
@@ -411,6 +526,7 @@ class DownloadService : Service() {
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
         val reason = IllegalStateException(getString(R.string.err_fgs_timeout))
+        dropQueued { true }
         Kind.entries.forEach { kind ->
             val runner = runners.remove(kind) ?: return@forEach
             Downloader.cancel(runner.processId)
@@ -428,20 +544,19 @@ class DownloadService : Service() {
         notifyTerminal(kind, getString(R.string.notif_failed), msg)
     }
 
-    /** يفتحُ مدخلَ المحاولةِ في السجلِّ موسوماً «سارياً» لحظةَ بدئِها. */
-    private fun openRecord(runner: Runner) {
-        val a = runner.attempt
+    /** يفتحُ مدخلَ المحاولةِ في السجلِّ لحظةَ بدئِها أو دخولِها الطابور. */
+    private fun openRecord(id: Long, a: Attempt, outcome: Outcome) {
         writeAsync {
             HistoryStore.add(
                 applicationContext,
                 HistoryEntry(
-                    id = runner.entryId, url = a.url, title = a.title, uploader = a.uploader,
+                    id = id, url = a.url, title = a.title, uploader = a.uploader,
                     duration = a.duration, thumbnail = a.thumbnail, isAudio = a.isAudio,
                     isFile = a.isFile,
                     choice = a.choice, container = a.container,
-                    outcome = Outcome.RUNNING, error = null,
+                    outcome = outcome, error = null,
                     savedUri = null, savedName = null, savedPath = null,
-                    timestamp = runner.entryId,
+                    timestamp = id,
                     sectionStart = a.section?.startSec, sectionEnd = a.section?.endSec,
                     playlistTitle = a.playlistTitle,
                     playlistRequested = a.playlist?.items?.size,
@@ -465,13 +580,14 @@ class DownloadService : Service() {
         name: String?,
         path: String?,
         savedCount: Int = 1,
+        bytes: Long = 0L,
     ) {
         if (!runner.recorded.compareAndSet(false, true)) return
         writeAsync {
             HistoryStore.update(applicationContext, runner.entryId) { e ->
                 e.copy(
                     outcome = outcome, error = error,
-                    savedUri = uri, savedName = name, savedPath = path,
+                    savedUri = uri, savedName = name, savedPath = path, savedBytes = bytes,
                     playlistSaved = if (outcome == Outcome.SUCCESS && e.isPlaylist) savedCount
                                     else e.playlistSaved,
                 )
@@ -480,11 +596,12 @@ class DownloadService : Service() {
     }
 
     /**
-     * نطاقٌ مستقلٌّ عن `scope`: هذا الأخير يُلغى في onDestroy وقد تُقتَل الخدمةُ فورَ
+     * في نطاقٍ مستقلٍّ عن `scope`: هذا الأخير يُلغى في onDestroy وقد تُقتَل الخدمةُ فورَ
      * التسجيل، فتضيعُ الكتابة.
      */
     private fun writeAsync(block: suspend () -> Unit) {
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { block() }
+        // بالتتابعِ لا بالتوازي: «انتظار» ثمّ «سارية» ثمّ النتيجة، ولا يسبقُ لاحقٌ سابقَه
+        records.trySend(block)
     }
 
     private fun stopWork(kind: Kind) {
@@ -493,7 +610,7 @@ class DownloadService : Service() {
         val runner = runners.remove(kind) ?: run {
             setProgress(kind, Progress.Idle)
             forget(kind)
-            stopIfDone()
+            advance(kind)
             return
         }
         // يُكتفى بقتلِ العمليّاتِ ورفعِ رايةِ الإلغاء، ولا يُلغى الخيطُ نفسُه:
@@ -506,15 +623,12 @@ class DownloadService : Service() {
         // ونصفُ المقطعِ يُمحى الآن: قد يكونُ مئاتِ الميغابايت تقعدُ في ذاكرةِ
         // الجهازِ لا يراها أحدٌ حتّى التنزيلِ التالي. والمحوُ هنا لا في الخيط،
         // لأنّ الخدمةَ تتوقّفُ فورَ إلغاءِ آخرِ مهمّةٍ فيُلغى الخيطُ معها
-        runCatching {
-            Downloader.stagingDir(this, stagingName(kind))
-                .listFiles()?.forEach { it.delete() }
-        }
+        Downloader.dropStaging(this, runner.processId)
         closeRecord(runner, Outcome.CANCELLED, null, null, null, null)
         setProgress(kind, Progress.Idle)
         forget(kind)
         cancelTerminal(kind)
-        stopIfDone()
+        advance(kind)
     }
 
     /**
@@ -534,7 +648,7 @@ class DownloadService : Service() {
      * ويُستدعى من الخيطِ الرئيسِ وحدَه، فلا يتسابقُ مع بدءِ مهمّةٍ جديدة.
      */
     private fun stopIfDone() {
-        if (runners.isNotEmpty()) { notifyOngoing(); return }
+        if (runners.isNotEmpty() || waiting.isNotEmpty()) { notifyOngoing(); return }
         releaseWakeLock()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
         else @Suppress("DEPRECATION") stopForeground(true)
@@ -543,6 +657,7 @@ class DownloadService : Service() {
 
     override fun onDestroy() {
         releaseWakeLock()
+        dropQueued { true }
         scope.cancel()
         super.onDestroy()
     }
@@ -609,7 +724,7 @@ class DownloadService : Service() {
             else -> running.joinToString("  ·  ") {
                 "${label(it.first)} ${it.second.percent.toInt()}%"
             }
-        }
+        } + if (waiting.isEmpty()) "" else "  ·  " + getString(R.string.tasks_waiting_n, waiting.size)
 
         return NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle(title)
@@ -652,7 +767,9 @@ class DownloadService : Service() {
     }
 
     /** إشعارُ النهايةِ لكلِّ قسمٍ على حدة، فلا يمحو انتهاءُ أحدِهما خبرَ الآخر. */
-    private fun notifyTerminal(kind: Kind, title: String, text: String?) {
+    private fun notifyTerminal(
+        kind: Kind, title: String, text: String?, saved: MediaStoreSaver.Saved? = null,
+    ) {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(this, CHANNEL)
@@ -662,11 +779,32 @@ class DownloadService : Service() {
             .setContentIntent(open)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            .apply {
+                // ما نزلَ يُفتَحُ ويُشارَكُ من الإشعارِ نفسِه بلا رجوعٍ إلى التطبيق
+                val s = saved ?: return@apply
+                val mime = com.gnutux.gmd.files.FileLibrary.mimeOf(s.displayName)
+                addAction(0, getString(R.string.files_open), viaActivity(
+                    Intent(Intent.ACTION_VIEW).setDataAndType(s.uri, mime)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+                    100 + kind.ordinal))
+                addAction(0, getString(R.string.files_share), viaActivity(
+                    Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).setType(mime)
+                            .putExtra(Intent.EXTRA_STREAM, s.uri)
+                            .apply { clipData = android.content.ClipData.newRawUri(null, s.uri) }
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                    200 + kind.ordinal))
+            }
             .build()
         runCatching {
             getSystemService(NotificationManager::class.java).notify(NOTIF_TERMINAL + kind.ordinal, n)
         }
     }
+
+    private fun viaActivity(intent: Intent, code: Int): PendingIntent =
+        PendingIntent.getActivity(this, code, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     private fun cancelTerminal(kind: Kind) {
         runCatching {
@@ -722,6 +860,11 @@ class DownloadService : Service() {
     companion object {
         private const val CHANNEL = "gmd.downloads"
         private const val NOTIF_ONGOING = 1001
+        /** أعطابٌ سببُها في الغالبِ قِدَمُ yt-dlp. */
+        private val STALE_TOOL = Regex(
+            "HTTP Error 403|Unable to extract|nsig|Sign in to confirm|Requested format is not available|Cannot parse data",
+            RegexOption.IGNORE_CASE)
+        private const val TOOL_INTERVAL_MS = 12 * 60 * 60 * 1000L
         private const val NOTIFY_INTERVAL_MS = 500L
         private const val WAKE_TIMEOUT_MS = 30 * 60 * 1000L
         private const val WAKE_RENEW_MS = 5 * 60 * 1000L
@@ -729,6 +872,8 @@ class DownloadService : Service() {
         private const val NOTIF_TERMINAL = 1010
         const val ACTION_START = "com.gnutux.gmd.START"
         const val ACTION_STOP = "com.gnutux.gmd.STOP"
+        const val ACTION_UNQUEUE = "com.gnutux.gmd.UNQUEUE"
+        private const val EXTRA_ID = "id"
         private const val EXTRA_URL = "url"
         private const val EXTRA_IS_AUDIO = "isAudio"
         private const val EXTRA_IS_FILE = "isFile"
@@ -757,6 +902,21 @@ class DownloadService : Service() {
          */
         private fun setProgress(kind: Kind, value: Progress) {
             _progress.update { it + (kind to value) }
+        }
+
+        private val _queued = MutableStateFlow<List<QueuedJob>>(emptyList())
+        val queued: StateFlow<List<QueuedJob>> = _queued
+
+        /** كتاباتُ السجلِّ بترتيبِ وقوعِها، في نطاقٍ يبقى بعدَ الخدمة. */
+        private val records = Channel<suspend () -> Unit>(Channel.UNLIMITED).also { ch ->
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                for (write in ch) runCatching { write() }
+            }
+        }
+
+        fun unqueue(context: Context, id: Long) {
+            context.startService(Intent(context, DownloadService::class.java)
+                .setAction(ACTION_UNQUEUE).putExtra(EXTRA_ID, id))
         }
 
         private val _jobs = MutableStateFlow<Map<Kind, JobInfo>>(emptyMap())

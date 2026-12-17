@@ -38,7 +38,10 @@ import kotlinx.coroutines.launch
  * والأصلُ لا يُمَسّ: الناتجُ ملفٌّ جديدٌ إلى جانبِه في `Movies/GMD` أو `Music/GMD`.
  */
 @Composable
-fun TrimScreen(vm: GmdViewModel, progress: TrimProgress, onOpenGallery: () -> Unit) {
+fun TrimScreen(vm: GmdViewModel, trim: TrimProgress, onOpenGallery: () -> Unit) {
+    val shrinking by TrimService.shrinking.collectAsStateWithLifecycle()
+    val progress = if (shrinking) TrimProgress.Idle else trim
+    val busy = shrinking && (trim is TrimProgress.Copying || trim is TrimProgress.Cutting || trim is TrimProgress.Saving)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // قبلَ أندرويد 10 يُحفَظُ الناتجُ كتابةً مباشرةً، فيُطلَبُ إذنُها قبلَ القصّ
@@ -62,7 +65,7 @@ fun TrimScreen(vm: GmdViewModel, progress: TrimProgress, onOpenGallery: () -> Un
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            TrimService.reset()
+            if (!busy) TrimService.reset()
             vm.setTrimSource(Trimmer.describe(context, uri))
         }
     }
@@ -97,7 +100,7 @@ fun TrimScreen(vm: GmdViewModel, progress: TrimProgress, onOpenGallery: () -> Un
         } else {
             SourceCard(src, enabled = !running) {
                 vm.setTrimSource(null)
-                TrimService.reset()
+                if (!busy) TrimService.reset()
             }
 
             val duration = (src.durationMs / 1000).toInt()
@@ -180,7 +183,7 @@ fun TrimScreen(vm: GmdViewModel, progress: TrimProgress, onOpenGallery: () -> Un
                             )
                         }
                     },
-                    enabled = ready,
+                    enabled = ready && !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Filled.ContentCut, null)
@@ -202,7 +205,7 @@ fun TrimScreen(vm: GmdViewModel, progress: TrimProgress, onOpenGallery: () -> Un
             onDismiss = { showLibrary = false },
             onPick = { entry ->
                 showLibrary = false
-                TrimService.reset()
+                if (!busy) TrimService.reset()
                 vm.setTrimSource(
                     Trimmer.Source(
                         uri = entry.uri,
@@ -218,7 +221,7 @@ fun TrimScreen(vm: GmdViewModel, progress: TrimProgress, onOpenGallery: () -> Un
 }
 
 @Composable
-private fun SourceCard(source: Trimmer.Source, enabled: Boolean, onChange: () -> Unit) {
+internal fun SourceCard(source: Trimmer.Source, enabled: Boolean, onChange: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Row(
             Modifier.padding(14.dp),
@@ -251,7 +254,7 @@ private fun SourceCard(source: Trimmer.Source, enabled: Boolean, onChange: () ->
 
 /** قائمةُ ما نزّله GMD، لاختيارِ ما يُقتَصُّ منه بلا نافذةِ نظام. */
 @Composable
-private fun LibraryPicker(onDismiss: () -> Unit, onPick: (MediaEntry) -> Unit) {
+internal fun LibraryPicker(onDismiss: () -> Unit, onPick: (MediaEntry) -> Unit) {
     val context = LocalContext.current
     var items by remember { mutableStateOf<List<MediaEntry>?>(null) }
     LaunchedEffect(Unit) { items = MediaLibrary.list(context) }
@@ -307,7 +310,10 @@ private fun LibraryPicker(onDismiss: () -> Unit, onPick: (MediaEntry) -> Unit) {
 }
 
 @Composable
-private fun TrimDoneCard(done: TrimProgress.Done, isAudio: Boolean, onOpenGallery: () -> Unit) {
+internal fun TrimDoneCard(
+    done: TrimProgress.Done, isAudio: Boolean, onOpenGallery: () -> Unit,
+    title: Int = R.string.notif_trim_done,
+) {
     val context = LocalContext.current
     val noAppLabel = stringResource(R.string.gallery_no_player)
     val uri = remember(done.uri) { Uri.parse(done.uri) }
@@ -318,10 +324,19 @@ private fun TrimDoneCard(done: TrimProgress.Done, isAudio: Boolean, onOpenGaller
             Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.CheckCircle, null)
-                Text(stringResource(R.string.notif_trim_done),
+                Text(stringResource(title),
                     style = MaterialTheme.typography.titleSmall)
             }
             Text(done.displayName, style = MaterialTheme.typography.bodySmall)
+            if (title == R.string.notif_shrink_done && done.before > 0 && done.after > 0) {
+                Text(
+                    stringResource(R.string.shrink_result, MediaLibrary.formatSize(done.before),
+                        MediaLibrary.formatSize(done.after),
+                        (100 - done.after * 100 / done.before).toInt().coerceAtLeast(0)),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Text("${stringResource(R.string.save_to)}: ${done.relativePath}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -363,7 +378,7 @@ private fun TrimDoneCard(done: TrimProgress.Done, isAudio: Boolean, onOpenGaller
  * إلى المطوِّر، وهو العرفُ نفسُه في بطاقةِ فشلِ التنزيل.
  */
 @Composable
-private fun TrimFailedCard(message: String) {
+internal fun TrimFailedCard(message: String, title: Int = R.string.notif_trim_failed) {
     val context = LocalContext.current
     val copiedLabel = stringResource(R.string.error_copied)
 
@@ -375,7 +390,7 @@ private fun TrimFailedCard(message: String) {
             Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.WarningAmber, null)
-                Text(stringResource(R.string.notif_trim_failed),
+                Text(stringResource(title),
                     style = MaterialTheme.typography.titleSmall)
             }
             Text(message, style = MaterialTheme.typography.bodySmall)

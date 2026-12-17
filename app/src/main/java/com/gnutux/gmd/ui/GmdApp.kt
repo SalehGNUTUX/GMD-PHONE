@@ -41,13 +41,14 @@ import com.gnutux.gmd.download.Quality
 import com.gnutux.gmd.download.VideoFormat
 import com.gnutux.gmd.download.Progress
 import kotlinx.coroutines.launch
+import com.gnutux.gmd.history.HistoryEntry
 import com.gnutux.gmd.media.MediaEntry
 import com.gnutux.gmd.media.Trimmer
 import com.gnutux.gmd.media.TrimService
 import com.gnutux.gmd.player.PlayerService
 import com.gnutux.gmd.player.Track
 
-enum class Screen { Menu, Video, Audio, Files, Trim, Gallery, Player, History, Info, Settings }
+enum class Screen { Menu, Tasks, Video, Audio, Files, Trim, Shrink, Gallery, Player, History, Info, Settings }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,6 +59,7 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
     val tools by AppClass.instance.tools.collectAsStateWithLifecycle()
     // حالةُ كلِّ قسمٍ على حدة: تنزيلانِ قد يجريانِ معاً
     val progress by DownloadService.progress.collectAsStateWithLifecycle()
+    val queued by DownloadService.queued.collectAsStateWithLifecycle()
     val trim by TrimService.progress.collectAsStateWithLifecycle()
     val player by PlayerService.state.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
@@ -88,8 +90,6 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
     val scope = rememberCoroutineScope()
     val goneLabel = stringResource(R.string.gallery_no_player)
     var confirmExit by remember { mutableStateOf(false) }
-    /** قسمٌ طُلِبَ إليه رابطٌ جديدٌ وهو يعمل؛ يُسألُ صاحبُه قبلَ أن يُطمَسَ ما يجري. */
-    var busySection by remember { mutableStateOf<Screen?>(null) }
 
     // زرُّ الرجوع: يعودُ إلى القائمة من أيِّ شاشةٍ فرعيّة، ولا يخرجُ من التطبيقِ
     // إلّا من القائمةِ نفسِها وبعدَ تأكيد. وكان يخرجُ رأساً من أيِّ موضعٍ بلا سؤال،
@@ -97,22 +97,40 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
     BackHandler(enabled = screen != Screen.Menu) { screen = Screen.Menu }
     BackHandler(enabled = screen == Screen.Menu && !confirmExit) { confirmExit = true }
 
-    busySection?.let { target ->
-        AlertDialog(
-            onDismissRequest = { busySection = null },
-            title = { Text(stringResource(R.string.history_busy_title)) },
-            text = { Text(stringResource(R.string.history_busy_message)) },
-            confirmButton = {
-                TextButton(onClick = { screen = target; busySection = null }) {
-                    Text(stringResource(R.string.history_open_section))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { busySection = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
+    // الصوتُ إلى المشغّلِ الداخليّ: صفٌّ من مجلَّدِ القائمةِ مرتَّباً، أو المقطعُ وحدَه
+    val playEntry: (HistoryEntry) -> Unit = { entry ->
+        scope.launch {
+            val queue = vm.queueFor(entry)
+            if (queue.isNotEmpty()) PlayerService.play(context, queue, 0)
+            else Toast.makeText(context, goneLabel, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // إعادةُ المحاولةِ بالخياراتِ نفسِها: إغلاقُ بطاقةِ الخطأِ كان يُضيعُ الرابطَ وسببَ الفشلِ
+    // معاً. وما يجري أو ينتظرُ لا يُعادُ: يُفتَحُ حيثُ يُرى. وإن كانَ القسمُ يعملُ بغيرِه ملأَ
+    // الرابطُ الحقلَ ليُضافَ إلى الطابور، والجاري لا يُمَسّ
+    val retry: (HistoryEntry) -> Unit = { entry ->
+        val kind = when {
+            entry.isFile -> Downloader.Kind.FILE
+            entry.isAudio -> Downloader.Kind.AUDIO
+            else -> Downloader.Kind.VIDEO
+        }
+        if (entry.active) screen = Screen.Tasks
+        else {
+            if (progress[kind] !is Progress.Running) DownloadService.reset(kind)
+            if (entry.isFile) {
+                vm.fileUrl.value = entry.url
+                screen = Screen.Files
+            } else {
+                val st = vm.section(entry.isAudio)
+                st.setUrl(entry.url)
+                st.setSection(entry.sectionStart, entry.sectionEnd)
+                if (entry.isAudio) runCatching { st.audioFormat.value = AudioFormat.valueOf(entry.choice) }
+                else runCatching { st.quality.value = Quality.valueOf(entry.choice) }
+                entry.container?.let { c -> runCatching { st.videoFormat.value = VideoFormat.valueOf(c) } }
+                screen = if (entry.isAudio) Screen.Audio else Screen.Video
+            }
+        }
     }
 
     if (confirmExit) {
@@ -145,6 +163,8 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                             Screen.Audio -> stringResource(R.string.audio_title)
                             Screen.Files -> stringResource(R.string.files_title)
                             Screen.Trim -> stringResource(R.string.trim_title)
+                            Screen.Shrink -> stringResource(R.string.shrink_title)
+                            Screen.Tasks -> stringResource(R.string.tasks_title)
                             Screen.Gallery -> stringResource(R.string.gallery_title)
                             Screen.Player -> stringResource(R.string.player_title)
                             Screen.History -> stringResource(R.string.history_title)
@@ -205,6 +225,8 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
             when (screen) {
                 Screen.Menu -> MenuScreen(
                     onPick = { screen = it },
+                    running = progress.values.count { it is Progress.Running },
+                    waiting = queued.size,
                     nowPlaying = player.current?.title?.takeIf { it.isNotBlank() },
                     square = squareCards,
                     onToggleShape = { vm.setSquareCards(!squareCards) },
@@ -235,7 +257,8 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                     onTrim = { entry: MediaEntry ->
                     // القصُّ من المعرضِ يبدأُ بالمادّةِ في اليد، فلا يُسأَلُ المستخدمُ
                     // عن ملفٍّ اختارَه لتوّه
-                    TrimService.reset()
+                    // وتقليصٌ يجري لا تُمحى حالتُه من تحتِ شاشتِه
+                    if (!TrimService.busy) TrimService.reset()
                     vm.setTrimSource(
                         Trimmer.Source(
                             uri = entry.uri,
@@ -248,54 +271,12 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                     screen = Screen.Trim
                 })
                 Screen.History -> HistoryScreen(
-                    onPlay = { entry ->
-                        // صفٌّ من مجلَّدِ القائمةِ مرتَّباً، أو المقطعُ وحدَه
-                        scope.launch {
-                            val queue = vm.queueFor(entry)
-                            if (queue.isNotEmpty()) PlayerService.play(context, queue, 0)
-                            else Toast.makeText(context, goneLabel, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onRetry = { entry ->
-                    // الرابطُ المباشرُ إلى قسمِه، ولا يُكتَبُ فوقَ تنزيلٍ يجري فيه
-                    if (entry.isFile) {
-                        if (progress[Downloader.Kind.FILE] is Progress.Running) {
-                            busySection = Screen.Files
-                        } else {
-                            vm.fileUrl.value = entry.url
-                            DownloadService.reset(Downloader.Kind.FILE)
-                            screen = Screen.Files
-                        }
-                        return@HistoryScreen
-                    }
-                    // إعادةُ المحاولةِ بالجودةِ نفسِها: أنفعُ ما في السجلّ، فإغلاقُ
-                    // بطاقةِ الخطأِ كان يُضيعُ الرابطَ وسببَ الفشلِ معاً.
-                    val kind = if (entry.isAudio) Downloader.Kind.AUDIO else Downloader.Kind.VIDEO
-                    val target = if (entry.isAudio) Screen.Audio else Screen.Video
-                    // وقسمٌ يعملُ لا يُكتَبُ فوقَه: كانَ الرابطُ يحلُّ محلَّ الرابطِ
-                    // الجاري فيغيبُ عن صاحبِه تقدُّمُه وما تمَّ من قائمتِه، والتنزيلُ
-                    // يُكمِلُ في الخلفيّةِ لا يدري به
-                    if (progress[kind] is Progress.Running) {
-                        busySection = target
-                        return@HistoryScreen
-                    }
-                    val st = vm.section(entry.isAudio)
-                    st.setUrl(entry.url)
-                    st.setSection(entry.sectionStart, entry.sectionEnd)
-                    if (entry.isAudio) {
-                        runCatching { st.audioFormat.value = AudioFormat.valueOf(entry.choice) }
-                        screen = Screen.Audio
-                    } else {
-                        runCatching { st.quality.value = Quality.valueOf(entry.choice) }
-                        // والحاويةُ كذلك: إعادةُ المحاولةِ بمثلِ ما طُلِبَ أوّلَ مرّة
-                        entry.container?.let { c ->
-                            runCatching { st.videoFormat.value = VideoFormat.valueOf(c) }
-                        }
-                        screen = Screen.Video
-                    }
-                    DownloadService.reset(if (entry.isAudio) Downloader.Kind.AUDIO
-                                          else Downloader.Kind.VIDEO)
-                })
+                    onPlay = playEntry,
+                    onRetry = retry,
+                )
+                Screen.Tasks -> TasksScreen(onRetry = retry, onPlay = playEntry,
+                    onOpenGallery = { screen = Screen.Gallery })
+                Screen.Shrink -> ShrinkScreen(vm, trim, onOpenGallery = { screen = Screen.Gallery })
                 Screen.Info -> InfoScreen(vm, enabled = tools is ToolsState.Ready)
                 Screen.Settings -> SettingsScreen(vm)
             }
@@ -362,6 +343,8 @@ private fun ToolsBanner(tools: ToolsState) {
 @Composable
 private fun MenuScreen(
     onPick: (Screen) -> Unit,
+    running: Int = 0,
+    waiting: Int = 0,
     nowPlaying: String? = null,
     square: Boolean = true,
     onToggleShape: () -> Unit = {},
@@ -383,12 +366,12 @@ private fun MenuScreen(
     data class Group(val title: Int, val items: List<Item>)
     val groups = listOf(
         Group(R.string.menu_group_download, listOf(
+            Item(Screen.Files, Icons.Filled.Link, R.string.menu_direct, R.string.desc_direct,
+                Color(0xFF2563EB)),
             Item(Screen.Video, Icons.Filled.LocalMovies, R.string.menu_video, R.string.desc_video,
                 Color(0xFFDC2626)),
             Item(Screen.Audio, Icons.Filled.MusicNote, R.string.menu_audio, R.string.desc_audio,
                 Color(0xFFEA580C)),
-            Item(Screen.Files, Icons.Filled.Link, R.string.menu_direct, R.string.desc_direct,
-                Color(0xFF2563EB)),
         )),
         Group(R.string.menu_group_library, listOf(
             Item(Screen.Gallery, Icons.Filled.VideoLibrary, R.string.menu_gallery, R.string.desc_gallery,
@@ -406,6 +389,8 @@ private fun MenuScreen(
         Group(R.string.menu_group_tools, listOf(
             Item(Screen.Trim, Icons.Filled.ContentCut, R.string.menu_trim, R.string.desc_trim,
                 Color(0xFF059669)),
+            Item(Screen.Shrink, Icons.Filled.Compress, R.string.shrink_title, R.string.desc_shrink,
+                Color(0xFFCA8A04)),
             Item(Screen.Info, Icons.Filled.Info, R.string.menu_info, R.string.desc_info,
                 Color(0xFF0284C7)),
             Item(Screen.Settings, Icons.Filled.Settings, R.string.menu_settings, R.string.desc_settings,
@@ -454,6 +439,27 @@ private fun MenuScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
+
+        // المهامُّ فوقَ المجموعاتِ لا فيها: ما يجري الآنَ أوّلُ ما يُسأَلُ عنه
+        ElevatedCard(onClick = { onPick(Screen.Tasks) }, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                IconTile(Item(Screen.Tasks, Icons.Filled.Checklist, R.string.tasks_title,
+                    R.string.desc_tasks, Color(0xFFB91C1C)), 40)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(stringResource(R.string.tasks_title), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (running + waiting > 0) stringResource(R.string.tasks_summary, running, waiting)
+                        else stringResource(R.string.desc_tasks),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (running > 0) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            }
+        }
 
         groups.forEach { group ->
             val items = group.items

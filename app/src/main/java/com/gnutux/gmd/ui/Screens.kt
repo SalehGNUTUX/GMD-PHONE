@@ -107,6 +107,10 @@ fun DownloadScreen(
     val playlist by st.playlist.collectAsStateWithLifecycle()
     val plSelection by st.playlistSelection.collectAsStateWithLifecycle()
     val running = progress is Progress.Running
+    val jobs by DownloadService.jobs.collectAsStateWithLifecycle()
+    val runningJob = jobs[if (isAudio) Kind.AUDIO else Kind.VIDEO]
+    /** أما زالَ في الحقلِ ما يُنزَّلُ الآن؟ */
+    val onRunning = running && url.trim() == runningJob?.url
     val scope = rememberCoroutineScope()
     /** محاولةٌ ناجحةٌ سابقةٌ لهذا الرابط، تُعرَضُ قبلَ أن يُعادَ تنزيلُه. */
     var already by remember { mutableStateOf<com.gnutux.gmd.history.HistoryEntry?>(null) }
@@ -114,7 +118,7 @@ fun DownloadScreen(
     val storageGate = rememberStorageGate()
 
     fun begin() {
-        DownloadService.reset(if (isAudio) Kind.AUDIO else Kind.VIDEO)
+        if (!running) DownloadService.reset(if (isAudio) Kind.AUDIO else Kind.VIDEO)
         val i = st.info.value
         val sec = st.section()
         val pl = st.playlist.value
@@ -130,6 +134,11 @@ fun DownloadScreen(
             playlistItems = if (pl != null) st.playlistSelection.value.sorted().toIntArray() else null,
             playlistTitle = pl?.title,
         )
+        // والطلبُ مصفوفٌ وراءَ الجاري، فيفرغُ الحقلُ لرابطٍ آخر
+        if (running) {
+            Toast.makeText(context, context.getString(R.string.queue_added), Toast.LENGTH_SHORT).show()
+            st.setUrl("")
+        }
     }
 
     fun start() {
@@ -194,9 +203,9 @@ fun DownloadScreen(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        UrlField(st, enabled = !running)
+        UrlField(st)
         MediaPreviewCard(st)
-        PlaylistCard(st, progress)
+        PlaylistCard(st, if (running && !onRunning) Progress.Idle else progress)
 
         Text(
             stringResource(if (isAudio) R.string.format else R.string.quality),
@@ -207,7 +216,6 @@ fun DownloadScreen(
                 AudioFormat.entries.forEach { f ->
                     FilterChip(
                         selected = format == f,
-                        enabled = !running,
                         onClick = { st.audioFormat.value = f },
                         label = { Text(f.ext.uppercase()) },
                     )
@@ -216,7 +224,6 @@ fun DownloadScreen(
                 Quality.entries.forEach { q ->
                     FilterChip(
                         selected = quality == q,
-                        enabled = !running,
                         onClick = { st.quality.value = q },
                         label = { Text(stringResource(labelOf(q))) },
                     )
@@ -232,7 +239,6 @@ fun DownloadScreen(
                 VideoFormat.entries.forEach { f ->
                     FilterChip(
                         selected = container == f,
-                        enabled = !running,
                         onClick = { st.videoFormat.value = f },
                         label = { Text(stringResource(vlabelOf(f))) },
                     )
@@ -240,46 +246,20 @@ fun DownloadScreen(
             }
         }
 
-        if (playlist == null) ClipSection(st, enabled = !running)
+        if (playlist == null) ClipSection(st)
 
         if (running) {
-            val p = progress as Progress.Running
-            // ما بعدَ التنزيلِ لا نسبةَ له عندَ yt-dlp: النسبةُ تجمُدُ عندَ 100٪ في
-            // التحويلِ والتجميعِ والحفظ، فيُعرَضُ شريطٌ غيرُ محدَّدٍ ومعه اسمُ
-            // المرحلة — والصمتُ هناك كانَ يُقرَأُ تجمُّداً فيُلغى عملٌ كادَ يتمّ
-            val determinate = p.phase == Phase.DOWNLOADING && p.percent > 0f
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (determinate) {
-                    LinearProgressIndicator({ p.percent / 100f }, Modifier.fillMaxWidth())
-                } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        buildString {
-                            append(stringResource(phaseLabel(p.phase)))
-                            if (p.itemCount > 1 && p.item > 0) {
-                                append("  ·  ")
-                                append(stringResource(R.string.phase_item, p.item, p.itemCount))
-                            }
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    if (determinate) {
-                        Text("${p.percent.toInt()}%", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                if (determinate && p.etaSeconds > 0) {
-                    Text("%02d:%02d".format(Locale.ROOT, p.etaSeconds / 60, p.etaSeconds % 60),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+            runningJob?.title?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            JobProgress(progress as Progress.Running, showLine = false)
             OutlinedButton(
                 onClick = { DownloadService.stop(context, if (isAudio) Kind.AUDIO else Kind.VIDEO) },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(stringResource(R.string.cancel)) }
-        } else {
+        }
+        if (onRunning) QueueHint()
+        else {
             Button(
                 onClick = {
                     // سؤالُ السجلِّ أوّلاً: رابطٌ نُزِّلَ ونجحَ من قبلُ لا يُعادُ
@@ -294,10 +274,11 @@ fun DownloadScreen(
                     (playlist == null || plSelection.isNotEmpty()),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Filled.Download, null)
+                Icon(if (running) Icons.Filled.PlaylistAdd else Icons.Filled.Download, null)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (playlist != null)
+                    if (running) stringResource(R.string.queue_add)
+                    else if (playlist != null)
                         stringResource(R.string.playlist_download_n, plSelection.size)
                     else stringResource(R.string.download)
                 )
@@ -336,7 +317,8 @@ private fun FailureCard(vm: GmdViewModel, message: String) {
         when {
             message.contains(Downloader.UNSUPPORTED_LINK) -> R.string.err_bad_url
             message.contains("Requested format is not available", true) -> R.string.err_no_format
-            message.contains("Unsupported URL", true) ||
+            message.contains("HTTP Error 403", true) ||
+                message.contains("Unsupported URL", true) ||
                 message.contains("Unable to extract", true) ||
                 message.contains("Cannot parse data", true) ||
                 message.contains("login required", true) ||
@@ -764,8 +746,16 @@ private fun PlaylistCard(st: SectionState, progress: Progress) {
     }
 }
 
+/** القسمُ يعمل: رابطٌ آخرُ يُصَفُّ بعدَه. */
+@Composable
+internal fun QueueHint() = Text(
+    stringResource(R.string.queue_hint),
+    style = MaterialTheme.typography.labelSmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+)
+
 /** اسمُ المرحلةِ كما يراها المستخدم: تنزيلٌ أم تحويلٌ أم تجميعٌ أم حفظ. */
-private fun phaseLabel(phase: Phase) = when (phase) {
+internal fun phaseLabel(phase: Phase) = when (phase) {
     Phase.DOWNLOADING -> R.string.phase_downloading
     Phase.CONVERTING -> R.string.phase_converting
     Phase.MERGING -> R.string.phase_merging
@@ -879,6 +869,20 @@ fun SettingsScreen(vm: GmdViewModel) {
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         LanguageSection()
+
+        HorizontalDivider()
+
+        val connections by vm.connections.collectAsStateWithLifecycle(
+            initialValue = com.gnutux.gmd.data.Settings.DEFAULT_CONNECTIONS)
+        Text(stringResource(R.string.settings_connections), style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.gnutux.gmd.data.Settings.CONNECTION_CHOICES.forEach { n ->
+                FilterChip(selected = connections == n, onClick = { vm.setConnections(n) },
+                    label = { Text("$n") })
+            }
+        }
+        Text(stringResource(R.string.settings_connections_desc), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         HorizontalDivider()
 

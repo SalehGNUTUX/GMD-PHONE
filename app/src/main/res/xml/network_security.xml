@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- الروابطُ المباشرةُ يلصقُها المستخدمُ وفيها http غيرُ المشفَّر، فكانَ أندرويد يرفضُها.
+     أمّا تحديثُ البرنامجِ فلا ينزلُ إلّا مشفَّراً. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+    </domain-config>
+</network-security-config>

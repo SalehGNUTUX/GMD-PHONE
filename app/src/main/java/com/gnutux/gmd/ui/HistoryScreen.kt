@@ -61,14 +61,15 @@ fun HistoryScreen(
     val goneLabel = stringResource(R.string.history_file_gone)
 
     suspend fun reload() { items = HistoryStore.all(context) }
-    LaunchedEffect(Unit) { reload() }
+    val changes by HistoryStore.changes.collectAsState()
+    LaunchedEffect(changes) { reload() }
 
     val all = items
     val shown = all.orEmpty().filter {
         when (filter) {
             Filter.ALL -> true
             Filter.SUCCESS -> it.outcome == Outcome.SUCCESS
-            Filter.FAILED -> it.outcome != Outcome.SUCCESS
+            Filter.FAILED -> !it.active && it.outcome != Outcome.SUCCESS
         }
     }
 
@@ -233,7 +234,7 @@ private fun EntryCard(
     onCopy: (String) -> Unit,
 ) {
     val ok = entry.outcome == Outcome.SUCCESS
-    val running = entry.outcome == Outcome.RUNNING
+    val running = entry.active
     Card(
         Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
         colors = if (selected)
@@ -311,12 +312,7 @@ private fun EntryCard(
                     enabled = false,
                     label = {
                         Text(stringResource(
-                            when (entry.outcome) {
-                                Outcome.RUNNING -> R.string.history_running
-                                Outcome.SUCCESS -> R.string.history_ok
-                                Outcome.FAILED -> R.string.history_failed
-                                Outcome.CANCELLED -> R.string.history_cancelled
-                            }
+                            outcomeLabel(entry.outcome)
                         ))
                     },
                     colors = AssistChipDefaults.assistChipColors(

@@ -14,9 +14,9 @@ import java.io.File
  *
  * و[RUNNING] ليست زينة: المحاولةُ تُسجَّلُ **عندَ بدئِها** لا عندَ نهايتِها، فكانَ
  * المستخدمُ يفتحُ السجلَّ وتنزيلٌ يجري فلا يجدُ له أثراً — وقد يطولُ التنزيلُ
- * ساعةً. ثمّ تُختَمُ بنتيجتِها في المدخلِ نفسِه لا في مدخلٍ ثانٍ.
+ * ساعةً. و[QUEUED] تنتظرُ دورَها في قسمِها. ثمّ تُختَمُ بنتيجتِها في المدخلِ نفسِه لا في مدخلٍ ثانٍ.
  */
-enum class Outcome { RUNNING, SUCCESS, FAILED, CANCELLED }
+enum class Outcome { QUEUED, RUNNING, SUCCESS, FAILED, CANCELLED }
 
 /**
  * محاولةُ تنزيلٍ واحدة — لا ملفٌّ واحد.
@@ -54,7 +54,10 @@ data class HistoryEntry(
     val playlistSaved: Int? = null,
     /** رابطٌ مباشرٌ من قسمِ الملفّات، لا مقطعٌ استُخرِجَ بـyt-dlp. */
     val isFile: Boolean = false,
+    /** حجمُ ما حُفِظَ بالبايت؛ ولقائمةِ التشغيلِ مجموعُها. */
+    val savedBytes: Long = 0L,
 ) {
+    val active: Boolean get() = outcome == Outcome.RUNNING || outcome == Outcome.QUEUED
     val isPlaylist: Boolean get() = playlistRequested != null
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -78,6 +81,7 @@ data class HistoryEntry(
         playlistRequested?.let { put("playlistRequested", it) }
         playlistSaved?.let { put("playlistSaved", it) }
         if (isFile) put("isFile", true)
+        if (savedBytes > 0) put("savedBytes", savedBytes)
     }
 
     companion object {
@@ -106,6 +110,7 @@ data class HistoryEntry(
                     if (o.has("playlistRequested")) o.optInt("playlistRequested") else null,
                 playlistSaved = if (o.has("playlistSaved")) o.optInt("playlistSaved") else null,
                 isFile = o.optBoolean("isFile"),
+                savedBytes = o.optLong("savedBytes"),
             )
         }.getOrNull()
     }
@@ -132,6 +137,10 @@ object HistoryStore {
     const val MAX_ENTRIES = 500
 
     private val lock = Mutex()
+
+    /** يزيدُ مع كلِّ كتابة، فتُعيدُ الشاشاتُ القراءة. */
+    private val _changes = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val changes: kotlinx.coroutines.flow.StateFlow<Int> = _changes
 
     private fun file(context: Context) = File(context.filesDir, FILE)
 
@@ -177,9 +186,9 @@ object HistoryStore {
         withContext(Dispatchers.IO) {
             lock.withLock {
                 val list = read(context)
-                if (list.none { it.outcome == Outcome.RUNNING && it.id !in alive }) return@withLock
+                if (list.none { it.active && it.id !in alive }) return@withLock
                 write(context, list.map {
-                    if (it.outcome == Outcome.RUNNING && it.id !in alive)
+                    if (it.active && it.id !in alive)
                         it.copy(outcome = Outcome.CANCELLED)
                     else it
                 })
@@ -195,6 +204,7 @@ object HistoryStore {
 
     suspend fun clear(context: Context): Unit = withContext(Dispatchers.IO) {
         lock.withLock { file(context).delete() }
+        _changes.value++
     }
 
     // ── القراءة والكتابة ─────────────────────────────────────────────────────
@@ -222,5 +232,6 @@ object HistoryStore {
                 tmp.delete()
             }
         }
+        _changes.value++
     }
 }

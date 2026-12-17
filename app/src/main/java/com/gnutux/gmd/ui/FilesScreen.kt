@@ -34,7 +34,6 @@ import com.gnutux.gmd.R
 import com.gnutux.gmd.download.DownloadService
 import com.gnutux.gmd.download.Downloader
 import com.gnutux.gmd.download.Downloader.Kind
-import com.gnutux.gmd.download.Downloader.Phase
 import com.gnutux.gmd.download.Progress
 import com.gnutux.gmd.files.FileCategory
 import com.gnutux.gmd.files.FileEntry
@@ -60,6 +59,8 @@ fun FilesScreen(vm: GmdViewModel, progress: Progress) {
     val scope = rememberCoroutineScope()
     val url by vm.fileUrl.collectAsStateWithLifecycle()
     val running = progress is Progress.Running
+    val jobs by DownloadService.jobs.collectAsStateWithLifecycle()
+    val runningUrl = jobs[Kind.FILE]?.url
     val storageGate = rememberStorageGate()
     var already by remember { mutableStateOf(false) }
 
@@ -68,7 +69,7 @@ fun FilesScreen(vm: GmdViewModel, progress: Progress) {
     var sources by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var reloadKey by remember { mutableIntStateOf(0) }
     // ما يُعادُ قراءتُه: عندَ الدخول، وعندَ تمامِ تنزيلٍ، وبطلبٍ صريح
-    LaunchedEffect(reloadKey, progress is Progress.Done) {
+    LaunchedEffect(reloadKey, runningUrl, progress is Progress.Done) {
         entries = FileLibrary.list(context)
         sources = vm.fileSources()
     }
@@ -82,8 +83,10 @@ fun FilesScreen(vm: GmdViewModel, progress: Progress) {
     var pendingDelete by remember { mutableStateOf<FileEntry?>(null) }
 
     fun begin() {
-        DownloadService.reset(Kind.FILE)
+        if (!running) DownloadService.reset(Kind.FILE)
+        else Toast.makeText(context, context.getString(R.string.queue_added), Toast.LENGTH_SHORT).show()
         DownloadService.start(context, url.trim(), isAudio = false, choice = "", isFile = true)
+        if (running) vm.fileUrl.value = ""
     }
 
     fun start() {
@@ -140,11 +143,10 @@ fun FilesScreen(vm: GmdViewModel, progress: Progress) {
             onValueChange = { vm.fileUrl.value = it },
             label = { Text(stringResource(R.string.files_url_hint)) },
             singleLine = true,
-            enabled = !running,
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             trailingIcon = {
-                IconButton(enabled = !running, onClick = {
+                IconButton(onClick = {
                     val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val text = clip.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
                     val link = text?.let { Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(it)?.value }
@@ -163,30 +165,14 @@ fun FilesScreen(vm: GmdViewModel, progress: Progress) {
         )
 
         if (running) {
-            val p = progress as Progress.Running
-            val determinate = p.phase == Phase.DOWNLOADING && p.percent > 0f
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (determinate) LinearProgressIndicator({ p.percent / 100f }, Modifier.fillMaxWidth())
-                else LinearProgressIndicator(Modifier.fillMaxWidth())
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        if (p.phase == Phase.SAVING) stringResource(R.string.phase_saving)
-                        else p.line.ifBlank { stringResource(R.string.phase_downloading) },
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    if (determinate) Text("${p.percent.toInt()}%", style = MaterialTheme.typography.labelMedium)
-                }
-                if (determinate && p.etaSeconds > 0) {
-                    Text("%02d:%02d".format(Locale.ROOT, p.etaSeconds / 60, p.etaSeconds % 60),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            JobProgress(progress as Progress.Running, showLine = true)
             OutlinedButton(
                 onClick = { DownloadService.stop(context, Kind.FILE) },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(stringResource(R.string.cancel)) }
-        } else {
+        }
+        if (running && url.trim() == runningUrl) QueueHint()
+        else {
             Button(
                 onClick = {
                     scope.launch {
@@ -196,9 +182,9 @@ fun FilesScreen(vm: GmdViewModel, progress: Progress) {
                 enabled = url.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Filled.Download, null)
+                Icon(if (running) Icons.Filled.PlaylistAdd else Icons.Filled.Download, null)
                 Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.download))
+                Text(stringResource(if (running) R.string.queue_add else R.string.download))
             }
         }
 
@@ -516,7 +502,7 @@ private fun FileFailureCard(message: String, onRetry: () -> Unit) {
 
 private fun openFile(context: Context, entry: FileEntry) = openUri(context, entry.uri, entry.mime)
 
-private fun openUri(context: Context, uri: Uri, mime: String) {
+internal fun openUri(context: Context, uri: Uri, mime: String) {
     try {
         context.startActivity(
             Intent(Intent.ACTION_VIEW)
@@ -530,7 +516,7 @@ private fun openUri(context: Context, uri: Uri, mime: String) {
     }
 }
 
-private fun shareFile(context: Context, uri: Uri, mime: String) {
+internal fun shareFile(context: Context, uri: Uri, mime: String) {
     runCatching {
         context.startActivity(
             Intent.createChooser(
@@ -559,20 +545,22 @@ private fun sortLabel(s: FileSort) = when (s) {
     FileSort.NAME -> R.string.files_sort_name
 }
 
-private fun categoryLabel(c: FileCategory) = when (c) {
+internal fun categoryLabel(c: FileCategory) = when (c) {
     FileCategory.DOCUMENTS -> R.string.files_cat_documents
     FileCategory.ARCHIVES -> R.string.files_cat_archives
     FileCategory.IMAGES -> R.string.files_cat_images
     FileCategory.PACKAGES -> R.string.files_cat_packages
-    FileCategory.MEDIA -> R.string.files_cat_media
+    FileCategory.VIDEO -> R.string.history_kind_video
+    FileCategory.AUDIO -> R.string.history_kind_audio
     FileCategory.OTHER -> R.string.files_cat_other
 }
 
-private fun categoryIcon(c: FileCategory): ImageVector = when (c) {
+internal fun categoryIcon(c: FileCategory): ImageVector = when (c) {
     FileCategory.DOCUMENTS -> Icons.Filled.Description
     FileCategory.ARCHIVES -> Icons.Filled.FolderZip
     FileCategory.IMAGES -> Icons.Filled.Image
     FileCategory.PACKAGES -> Icons.Filled.Android
-    FileCategory.MEDIA -> Icons.Filled.PlayCircle
+    FileCategory.VIDEO -> Icons.Filled.Movie
+    FileCategory.AUDIO -> Icons.Filled.MusicNote
     FileCategory.OTHER -> Icons.AutoMirrored.Filled.InsertDriveFile
 }

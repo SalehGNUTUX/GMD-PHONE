@@ -31,7 +31,9 @@ import kotlin.coroutines.resume
  */
 object MediaStoreSaver {
 
-    data class Saved(val uri: Uri, val displayName: String, val relativePath: String)
+    data class Saved(
+        val uri: Uri, val displayName: String, val relativePath: String, val bytes: Long = 0L,
+    )
 
     /**
      * [subFolder] مجلَّدٌ فرعيٌّ داخلَ GMD لقائمةِ تشغيل، فتُحفَظ كلُّ قائمةٍ في
@@ -46,6 +48,7 @@ object MediaStoreSaver {
         withContext(Dispatchers.IO) {
             runCatching {
                 val name = source.name
+                val bytes = source.length()
                 val mime = mimeOf(name, isAudio)
                 val folder = if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
                 val relative = if (subFolder.isNullOrBlank()) "$folder/GMD"
@@ -53,6 +56,7 @@ object MediaStoreSaver {
 
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     return@runCatching saveLegacy(context, source, isAudio, mime, folder, relative)
+                        .copy(bytes = bytes)
                 }
 
                 val collection = if (isAudio) MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -88,7 +92,7 @@ object MediaStoreSaver {
                 }
 
                 source.delete()
-                Saved(uri, name, relative)
+                Saved(uri, name, relative, bytes)
             }
         }
 
@@ -103,6 +107,7 @@ object MediaStoreSaver {
         withContext(Dispatchers.IO) {
             runCatching {
                 val name = source.name
+                val bytes = source.length()
                 val mime = MimeTypeMap.getSingleton()
                     .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
                     ?: "application/octet-stream"
@@ -110,6 +115,7 @@ object MediaStoreSaver {
 
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     return@runCatching saveDownloadLegacy(context, source, mime, relative)
+                        .copy(bytes = bytes)
                 }
 
                 val values = ContentValues().apply {
@@ -139,7 +145,7 @@ object MediaStoreSaver {
                         ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
                 }.getOrNull() ?: name
                 source.delete()
-                Saved(uri, finalName, relative)
+                Saved(uri, finalName, relative, bytes)
             }
         }
 

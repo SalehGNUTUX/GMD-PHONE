@@ -32,7 +32,10 @@ sealed interface TrimProgress {
     data class Copying(val percent: Float) : TrimProgress
     data class Cutting(val percent: Float) : TrimProgress
     data object Saving : TrimProgress
-    data class Done(val displayName: String, val relativePath: String, val uri: String) : TrimProgress
+    data class Done(
+        val displayName: String, val relativePath: String, val uri: String,
+        val before: Long = 0L, val after: Long = 0L,
+    ) : TrimProgress
     data class Failed(val message: String) : TrimProgress
 }
 
@@ -55,6 +58,7 @@ class TrimService : Service() {
      * إشعاراً دائماً لا يُزاح بعدَ أن رُفِعَت صفةُ المقدِّمة.
      */
     @Volatile private var cancelRequested = false
+    @Volatile private var running = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -81,7 +85,15 @@ class TrimService : Service() {
             intent.getIntExtra(EXTRA_START, -1),
             intent.getIntExtra(EXTRA_END, -1),
         )
-        if (uri == null || !section.valid) { stopSelf(); return START_NOT_STICKY }
+        val shrink = intent.getStringExtra(EXTRA_LEVEL)?.let { level ->
+            Codec.Shrink(
+                runCatching { Codec.Level.valueOf(level) }.getOrDefault(Codec.Level.MEDIUM),
+                intent.getIntExtra(EXTRA_TARGET, 0),
+            )
+        }
+        // عملٌ واحدٌ في كلِّ مرّة: الترميزُ يأخذُ المعالجَ كلَّه
+        if (running) return START_NOT_STICKY
+        if (uri == null || (shrink == null && !section.valid)) { stopSelf(); return START_NOT_STICKY }
 
         val source = Trimmer.Source(
             uri = uri,
@@ -92,17 +104,20 @@ class TrimService : Service() {
         )
 
         cancelRequested = false
+        _shrinking.value = shrink != null
+        val title = getString(if (shrink != null) R.string.notif_shrinking else R.string.notif_trimming)
         // النظامُ قد يرفضُ صفةَ المقدِّمةِ فيرمي استثناءً يُسقِطُ التطبيق: يُعرَضُ فشلاً
-        if (!startForegroundSafely(buildNotification(0, getString(R.string.notif_trimming), ongoing = true))) {
+        if (!startForegroundSafely(buildNotification(0, title, ongoing = true))) {
             _progress.value = TrimProgress.Failed(getString(R.string.err_fgs_start))
             stopSelf()
             return START_NOT_STICKY
         }
         acquireWakeLock()
+        running = true
 
         scope.launch {
             _progress.value = TrimProgress.Cutting(0f)
-            val result = Trimmer.trim(applicationContext, source, section) { phase ->
+            val result = Trimmer.trim(applicationContext, source, section, shrink) { phase ->
                 _progress.value = when (phase) {
                     is Trimmer.Phase.Copying -> TrimProgress.Copying(phase.percent)
                     is Trimmer.Phase.Cutting -> TrimProgress.Cutting(phase.percent)
@@ -112,26 +127,31 @@ class TrimService : Service() {
                     // النسخُ نصفُ الطريقِ والقصُّ نصفُها، فالشريطُ لا يرتدُّ إلى
                     // الصفرِ حينَ تنتقلُ المرحلة
                     is Trimmer.Phase.Copying -> phase.percent / 2f
-                    is Trimmer.Phase.Cutting -> 50f + phase.percent / 2f
+                    is Trimmer.Phase.Cutting -> if (shrink != null) phase.percent else 50f + phase.percent / 2f
                     Trimmer.Phase.Saving -> 100f
                 }
-                if (!cancelRequested) notify(buildNotification(percent.toInt(), getString(R.string.notif_trimming), ongoing = true))
+                if (!cancelRequested) notify(buildNotification(percent.toInt(), title, ongoing = true))
             }
 
             result.fold(
                 onSuccess = { saved ->
                     _progress.value = TrimProgress.Done(
                         saved.displayName, saved.relativePath, saved.uri.toString(),
+                        source.sizeBytes, saved.bytes,
                     )
-                    notify(buildNotification(100, getString(R.string.notif_trim_done),
+                    notify(buildNotification(100, getString(if (shrink != null) R.string.notif_shrink_done else R.string.notif_trim_done),
                         ongoing = false, text = saved.displayName))
                 },
                 onFailure = { t ->
                     // ما أوقفَه المستخدمُ أو النظامُ قد خُتِمَ هناك، فلا يُكتَبُ فوقَه
                     if (cancelRequested) return@fold
-                    val msg = t.message ?: t::class.java.simpleName
+                    val msg = when {
+                        t.message == Codec.ALREADY_SMALL -> getString(R.string.shrink_already_small)
+                        t.message == Codec.TARGET_TOO_SMALL -> getString(R.string.shrink_target_small)
+                        else -> t.message ?: t::class.java.simpleName
+                    }
                     _progress.value = TrimProgress.Failed(msg)
-                    notify(buildNotification(0, getString(R.string.notif_trim_failed),
+                    notify(buildNotification(0, failedTitle(),
                         ongoing = false, text = msg))
                 },
             )
@@ -139,6 +159,9 @@ class TrimService : Service() {
         }
         return START_NOT_STICKY
     }
+
+    private fun failedTitle() = getString(
+        if (_shrinking.value) R.string.notif_shrink_failed else R.string.notif_trim_failed)
 
     private fun stopWork() {
         cancelRequested = true
@@ -154,7 +177,7 @@ class TrimService : Service() {
         val msg = getString(R.string.err_fgs_timeout)
         _progress.value = TrimProgress.Failed(msg)
         finish(remove = true)
-        notify(buildNotification(0, getString(R.string.notif_trim_failed), ongoing = false, text = msg))
+        notify(buildNotification(0, failedTitle(), ongoing = false, text = msg))
     }
 
     /**
@@ -162,6 +185,7 @@ class TrimService : Service() {
      * عن الخدمةِ ليبقى خبراً يُزيحُه المستخدم.
      */
     private fun finish(remove: Boolean = false) {
+        running = false
         releaseWakeLock()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(if (remove) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
@@ -230,7 +254,7 @@ class TrimService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gmd:trim").apply {
             setReferenceCounted(false)
-            acquire(60 * 60 * 1000L)
+            acquire(3 * 60 * 60 * 1000L)
         }
     }
 
@@ -252,13 +276,23 @@ class TrimService : Service() {
         private const val EXTRA_SIZE = "sizeBytes"
         private const val EXTRA_START = "start"
         private const val EXTRA_END = "end"
+        private const val EXTRA_LEVEL = "level"
+        private const val EXTRA_TARGET = "targetMb"
 
         private val _progress = MutableStateFlow<TrimProgress>(TrimProgress.Idle)
         val progress: StateFlow<TrimProgress> = _progress
 
+        /** أهو تقليصٌ أم اقتصاص؟ الخدمةُ واحدةٌ ولكلٍّ شاشتُه، فلا تعرضُ إحداهما عملَ الأخرى. */
+        private val _shrinking = MutableStateFlow(false)
+        val shrinking: StateFlow<Boolean> = _shrinking
+
+        val busy: Boolean get() = _progress.value.let {
+            it is TrimProgress.Copying || it is TrimProgress.Cutting || it is TrimProgress.Saving
+        }
+
         fun reset() { _progress.value = TrimProgress.Idle }
 
-        fun start(context: Context, source: Trimmer.Source, section: Section) {
+        fun start(context: Context, source: Trimmer.Source, section: Section?, shrink: Codec.Shrink? = null) {
             val intent = Intent(context, TrimService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_URI, source.uri.toString())
@@ -266,8 +300,10 @@ class TrimService : Service() {
                 .putExtra(EXTRA_IS_AUDIO, source.isAudio)
                 .putExtra(EXTRA_DURATION, source.durationMs)
                 .putExtra(EXTRA_SIZE, source.sizeBytes)
-                .putExtra(EXTRA_START, section.startSec)
-                .putExtra(EXTRA_END, section.endSec)
+                .putExtra(EXTRA_START, section?.startSec ?: -1)
+                .putExtra(EXTRA_END, section?.endSec ?: -1)
+                .putExtra(EXTRA_LEVEL, shrink?.level?.name)
+                .putExtra(EXTRA_TARGET, shrink?.targetMb ?: 0)
             androidx.core.content.ContextCompat.startForegroundService(context, intent)
         }
 

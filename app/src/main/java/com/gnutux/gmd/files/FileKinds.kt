@@ -8,32 +8,53 @@ import java.util.Locale
  *
  * الفئةُ للتجميعِ والامتدادُ للتبويب: من نزّلَ عشرينَ ملفّاً يريدُ أن يرى «الأرشيفاتِ»
  * معاً أوّلاً، ثمّ يضيّقَ إلى `zip` وحدَه. والجدولُ نفسُه في نسخةِ الحاسوب
- * (`src/fileKinds.js`) فلا يختلفُ تصنيفُ ملفٍّ بينَ النسختَين — وكلُّ تعديلٍ هنا يُنقَلُ
+ * (`electron/fileKinds.json`) فلا يختلفُ تصنيفُ ملفٍّ بينَ النسختَين — وكلُّ تعديلٍ هنا يُنقَلُ
  * إلى هناك.
  */
-enum class FileCategory { DOCUMENTS, ARCHIVES, IMAGES, PACKAGES, MEDIA, OTHER }
+enum class FileCategory { VIDEO, AUDIO, DOCUMENTS, ARCHIVES, IMAGES, PACKAGES, OTHER }
 
 enum class FileSort { DATE, SIZE, NAME }
 
 object FileKinds {
 
     private val TABLE: Map<FileCategory, List<String>> = mapOf(
-        FileCategory.DOCUMENTS to listOf("pdf", "doc", "docx", "odt", "rtf", "txt", "md", "epub", "mobi",
-            "azw3", "djvu", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "json", "xml", "html", "htm"),
-        FileCategory.ARCHIVES to listOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz",
-            "zst", "lz", "lzma", "cab", "tar.gz", "tar.xz", "tar.bz2", "tar.zst"),
-        FileCategory.IMAGES to listOf("jpg", "jpeg", "png", "gif", "webp", "svg", "bmp", "tif", "tiff",
-            "heic", "avif", "ico"),
-        FileCategory.PACKAGES to listOf("apk", "xapk", "apks", "deb", "rpm", "appimage", "flatpak",
-            "flatpakref", "snap", "exe", "msi", "dmg", "iso", "img", "run", "sh", "bin", "jar"),
-        FileCategory.MEDIA to listOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "flv", "mp3", "m4a",
-            "opus", "flac", "wav", "ogg", "oga", "aac"),
+        FileCategory.VIDEO to listOf(
+            "mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "m2ts", "mts", "flv", "wmv", "mpg",
+            "mpeg", "vob", "ogv", "3gp", "3g2", "rm", "rmvb", "asf", "f4v", "divx", "m3u8", "mpd",
+        ),
+        FileCategory.AUDIO to listOf(
+            "mp3", "m4a", "opus", "flac", "wav", "ogg", "oga", "aac", "wma", "aiff", "aif", "ape",
+            "alac", "amr", "mka", "m4b", "ac3", "dts", "mid", "midi", "weba", "wv",
+        ),
+        FileCategory.DOCUMENTS to listOf(
+            "pdf", "doc", "docx", "docm", "dot", "dotx", "odt", "ott", "rtf", "txt", "md", "epub",
+            "mobi", "azw", "azw3", "fb2", "djvu", "djv", "cbz", "cbr", "xls", "xlsx", "xlsm", "ods",
+            "csv", "tsv", "ppt", "pptx", "pps", "ppsx", "odp", "odg", "json", "xml", "yaml", "yml",
+            "html", "htm", "mhtml", "tex", "ps", "log", "ics", "vcf", "srt", "vtt", "ass", "pages",
+            "numbers", "key", "xps",
+        ),
+        FileCategory.ARCHIVES to listOf(
+            "zip", "zipx", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst",
+            "tzst", "lz", "lz4", "lzma", "cab", "arj", "lzh", "ace", "cpio", "wim", "tar.gz", "tar.xz",
+            "tar.bz2", "tar.zst", "tar.lz", "tar.lz4",
+        ),
+        FileCategory.IMAGES to listOf(
+            "jpg", "jpeg", "jfif", "png", "apng", "gif", "webp", "svg", "svgz", "bmp", "tif", "tiff",
+            "heic", "heif", "avif", "jxl", "ico", "psd", "xcf", "kra", "ai", "eps", "raw", "cr2",
+            "nef", "arw", "dng",
+        ),
+        FileCategory.PACKAGES to listOf(
+            "apk", "xapk", "apks", "apkm", "aab", "deb", "rpm", "appimage", "flatpak", "flatpakref",
+            "flatpakrepo", "snap", "exe", "msi", "msix", "appx", "dmg", "pkg", "iso", "img", "run",
+            "sh", "bin", "jar", "ipa", "xpi", "crx", "whl", "gem", "vsix", "vdi", "vmdk", "ova",
+            "qcow2",
+        ),
     )
 
     private val BY_EXT: Map<String, FileCategory> =
         TABLE.flatMap { (cat, exts) -> exts.map { it to cat } }.toMap()
 
-    private val COMPOUND = Regex("""\.(tar\.(?:gz|xz|bz2|zst))$""")
+    private val COMPOUND = Regex("""\.(tar\.(?:gz|xz|bz2|zst|lz4|lz))$""")
     private val SPACE = Regex("""\s""")
 
     /** امتدادُ الاسمِ بحروفٍ صغيرة، والمركَّبُ منه (`tar.gz`) امتدادٌ واحد. وبلا امتدادٍ: "". */
@@ -45,7 +66,7 @@ object FileKinds {
         if (dot <= 0 || dot == lower.length - 1) return ""
         val ext = lower.substring(dot + 1)
         // ما طالَ أو حوى فراغاً جزءٌ من الاسمِ لا امتداد: «تقرير v2.final version»
-        return if (ext.length > 10 || SPACE.containsMatchIn(ext)) "" else ext
+        return if (ext.length > 11 || SPACE.containsMatchIn(ext)) "" else ext
     }
 
     fun categoryOf(ext: String): FileCategory = BY_EXT[ext] ?: FileCategory.OTHER

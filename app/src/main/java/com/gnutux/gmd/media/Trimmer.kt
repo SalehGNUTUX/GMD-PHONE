@@ -41,7 +41,7 @@ object Trimmer {
      * والمجلَّداتُ تُقرَأُ ولا تُسمّى واحداً واحداً: المكتبةُ تفكُّ حزمةً لبايثون
      * وأخرى لffmpeg وثالثةً لaria2c، وقد تزيدُ في إصدارٍ قادم.
      */
-    private fun libraryPath(context: Context): String {
+    internal fun libraryPath(context: Context): String {
         val packages = File(context.noBackupFilesDir, "youtubedl-android/packages")
         val dirs = packages.listFiles()
             ?.map { File(it, "usr/lib") }
@@ -134,11 +134,12 @@ object Trimmer {
     suspend fun trim(
         context: Context,
         source: Source,
-        section: Section,
+        section: Section?,
+        shrink: Codec.Shrink? = null,
         onProgress: (Phase) -> Unit,
     ): Result<MediaStoreSaver.Saved> = withContext(Dispatchers.IO) {
         runCatching {
-            require(section.valid) { "invalid section" }
+            require(shrink != null || section?.valid == true) { "invalid section" }
 
             // مجلَّدٌ خاصٌّ بالقصّ: تنزيلٌ جارٍ في القسمِ الآخرِ لا يُنافسُه على
             // المجلَّدِ ولا يُمحى أحدُهما بمَسحِ الآخر
@@ -152,10 +153,17 @@ object Trimmer {
             val direct = localPath(context, source.uri)
             val input = direct ?: copyToStaging(context, source) { onProgress(Phase.Copying(it)) }
 
-            val output = File(staging, outputName(source, section))
+            val output = File(staging,
+                if (shrink != null) shrunkName(source) else outputName(source, section!!))
             try {
-                cut(context, input, section, output,
-                    onProgress = { onProgress(Phase.Cutting(it)) })
+                if (shrink != null) {
+                    Codec.shrink(context, input, output, shrink,
+                        onProcess = { current = it },
+                        onPercent = { onProgress(Phase.Cutting(it)) })
+                } else {
+                    cut(context, input, section!!, output,
+                        onProgress = { onProgress(Phase.Cutting(it)) })
+                }
                 onProgress(Phase.Saving)
                 // `save` ينقلُ الملفَّ ويحذفُ مصدرَه بعدَ النجاح
                 MediaStoreSaver.save(context, output, source.isAudio).getOrThrow()
@@ -163,6 +171,8 @@ object Trimmer {
                 // النسخةُ المؤقّتةُ تُمحى نجحَ القصُّ أم فشل؛ والمسارُ المباشرُ ملفُّ
                 // المستخدمِ نفسُه فلا يُمَسّ.
                 if (direct == null) input.delete()
+                output.delete()
+                current = null
             }
         }
     }
@@ -237,7 +247,7 @@ object Trimmer {
     }
 
     /** `time=00:01:07.42` من سطرِ حالةِ ffmpeg، بالثواني. */
-    private fun progressSeconds(line: String): Float? {
+    internal fun progressSeconds(line: String): Float? {
         val m = TIME_RE.find(line) ?: return null
         val (h, min, s) = m.destructured
         return h.toFloat() * 3600 + min.toFloat() * 60 + s.toFloat()
@@ -328,6 +338,18 @@ object Trimmer {
         val from = section.startClock().trimStart('0', ':').ifBlank { "0" }.replace(':', '.')
         val to = section.endClock().trimStart('0', ':').ifBlank { "0" }.replace(':', '.')
         return safeName("$base [$from-$to]$ext")
+    }
+
+    /** اسمُ المقلَّص. والصوتُ غيرُ MP3 يصيرُ M4A، والفيديو MP4. */
+    private fun shrunkName(source: Source): String {
+        val name = source.displayName
+        val base = name.substringBeforeLast('.', name).take(80)
+        val ext = when {
+            !source.isAudio -> "mp4"
+            name.endsWith(".mp3", true) -> "mp3"
+            else -> "m4a"
+        }
+        return safeName("$base [GMD].$ext")
     }
 
     private fun safeName(name: String): String =

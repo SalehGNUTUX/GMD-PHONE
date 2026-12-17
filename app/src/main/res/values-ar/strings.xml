@@ -181,8 +181,6 @@
     <string name="gallery_singles">ملفّات مفردة</string>
     <string name="history_running">سارية</string>
     <string name="history_open_section">افتح القسم</string>
-    <string name="history_busy_title">القسمُ مشغول</string>
-    <string name="history_busy_message">تنزيلٌ يجري الآنَ في هذا القسم. ولو وُضِعَ فيه رابطٌ جديدٌ لغابَ عنك تقدُّمُ الجاري وما تمَّ من قائمتِه، وهو يُكمِلُ في الخلفيّةِ على كلِّ حال. افتح القسمَ لترى تقدُّمَه، أو انتظر انتهاءَه ثمّ أعِد المحاولة.</string>
     <string name="already_title">سبقَ تنزيلُه</string>
     <string name="already_message">هذا الرابطُ نُزِّلَ من قبلُ ونجح. أتُنزّلُه ثانيةً؟</string>
     <string name="already_again">نزّله ثانيةً</string>
@@ -275,7 +273,6 @@
     <string name="files_cat_archives">أرشيفات</string>
     <string name="files_cat_images">صور</string>
     <string name="files_cat_packages">تطبيقات وحزم</string>
-    <string name="files_cat_media">وسائط</string>
     <string name="files_cat_other">أخرى</string>
     <string name="files_all">الكل</string>
     <string name="files_no_ext">بلا امتداد</string>
@@ -296,4 +293,46 @@
     <string name="err_http">ردَّ الخادمُ بالرمز %1$s</string>
     <string name="err_no_space">لا مساحةَ كافيةً في الجهاز</string>
     <string name="err_incomplete">انقطعَ التنزيلُ قبلَ تمامِه. أعِد المحاولة.</string>
+
+    <!-- 26.12.2 -->
+    <string name="tasks_title">متابعة المهامّ</string>
+    <string name="desc_tasks">الجارية والمنتظرة والمكتملة، بمعلوماتها</string>
+    <string name="tasks_summary">جارية %1$d · منتظرة %2$d</string>
+    <string name="tasks_empty">لا مهامّ بعد</string>
+    <string name="tasks_empty_hint">كلُّ تنزيلٍ تبدؤه يظهرُ هنا بتقدّمِه وأزرارِه.</string>
+    <string name="tasks_active">الجارية</string>
+    <string name="tasks_done">المكتملة</string>
+    <string name="tasks_stopped">المتوقّفة</string>
+    <string name="tasks_all_types">كلّ الأنواع</string>
+    <string name="tasks_none_here">لا مهامَّ في هذا الاختيار</string>
+    <string name="tasks_unqueue">أزِله من الطابور</string>
+    <string name="tasks_waiting_n">ينتظر %1$d</string>
+    <string name="history_queued">تنتظر</string>
+    <string name="queue_add">أضِف إلى الطابور</string>
+    <string name="queue_added">أُضيفَ إلى الطابور، ويبدأُ بعدَ الجاري</string>
+    <string name="queue_hint">الصق رابطاً آخرَ لتُضيفَه إلى الطابور.</string>
+    <string name="shrink_title">تقليص الحجم</string>
+    <string name="desc_shrink">فيديو أو صوت أصغر حجماً للمشاركة</string>
+    <string name="shrink_pick_title">اختر الملفّ</string>
+    <string name="shrink_hint">من مقاطع GMD أو من أيّ ملفّ في جهازك. والأصلُ لا يُمَسّ: الناتجُ ملفٌّ جديدٌ في المعرض.</string>
+    <string name="shrink_light">خفيف</string>
+    <string name="shrink_medium">متوسّط</string>
+    <string name="shrink_strong">قويّ</string>
+    <string name="shrink_by_size">حجمٌ محدَّد</string>
+    <string name="shrink_light_desc">حتّى 1080p، والفرقُ لا يكادُ يُرى.</string>
+    <string name="shrink_medium_desc">حتّى 720p، يصلحُ لأكثرِ المشاركات.</string>
+    <string name="shrink_strong_desc">حتّى 480p، أصغرُ حجماً وأقلُّ وضوحاً.</string>
+    <string name="shrink_target">الحجم المطلوب</string>
+    <string name="shrink_action">قلِّص</string>
+    <string name="shrink_running">التقليص… %1$d%%</string>
+    <string name="shrink_slow_note">يُعادُ الترميزُ في الهاتف، فقد يأخذُ المقطعُ الطويلُ دقائق. يمكنك مغادرةُ التطبيق.</string>
+    <string name="shrink_wait_trim">اقتصاصٌ يجري الآن. انتظر انتهاءَه.</string>
+    <string name="shrink_already_small">الملفُّ صغيرٌ أصلاً: التقليصُ لا يُنقِصُ حجمَه.</string>
+    <string name="shrink_target_small">هذا الحجمُ أصغرُ من أن يبقى معه الملفُّ صالحاً. اكتب حجماً أكبر.</string>
+    <string name="shrink_result">%1$s ← %2$s (أصغر بـ %3$d%%)</string>
+    <string name="notif_shrinking">جارٍ تقليص الحجم</string>
+    <string name="notif_shrink_done">اكتملَ التقليص</string>
+    <string name="notif_shrink_failed">تعذّرَ التقليص</string>
+    <string name="settings_connections">اتّصالات التنزيل</string>
+    <string name="settings_connections_desc">يُقسَمُ الملفُّ بينَها فينزلُ أسرع. اختر 1 إن رفضَ الخادمُ أو كانت الشبكةُ ضعيفة.</string>
 </resources>

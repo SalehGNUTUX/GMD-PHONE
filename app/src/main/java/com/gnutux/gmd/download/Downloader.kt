@@ -2,6 +2,7 @@ package com.gnutux.gmd.download
 
 import android.content.Context
 import android.os.Environment
+import com.gnutux.gmd.media.Codec
 import com.gnutux.gmd.media.Trimmer
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -102,6 +103,14 @@ sealed interface Job {
  */
 private const val CAPPED = "bv*[height>0]+ba/b[height>0]/bv*+ba/b"
 
+/**
+ * ما تفكُّه الأجهزةُ كلُّها: H.264 حتّى المستوى 4.1 مع AAC. ويُطلَبُ أوّلاً مع MP4 فلا يلزمُ
+ * ترميزٌ في الهاتف؛ ومقطعُ 1080p بستّينَ إطاراً (المستوى 4.2) يُستبدَلُ به 720p لهذا.
+ * فإن لم يوجد أُخِذَ الأقربُ وحوَّلَه [com.gnutux.gmd.media.Codec].
+ */
+private const val UNIVERSAL =
+    "bv*[vcodec~='^avc1\\.(42|4[dD]|64)[0-9a-fA-F]{2}([01][0-9a-fA-F]|2[0-9])$']+ba[acodec^=mp4a]"
+
 enum class Quality(val selector: String, val sort: String?, val label: String) {
     BEST("bv*+ba/b", null, "qbest"),
     P1080(CAPPED, "res:1080", "q1080"),
@@ -121,8 +130,9 @@ enum class Quality(val selector: String, val sort: String?, val label: String) {
  */
 enum class VideoFormat(val ext: String?, val sortKey: String?) {
     BEST(null, null),
-    MP4("mp4", "ext:mp4"),
-    WEBM("webm", "ext:webm"),
+    // والمفتاحُ ترميزٌ لا امتداد: `ext:mp4` كانَ يقبلُ AV1 وVP9 داخلَ MP4، فيرفضُه التلفاز
+    MP4("mp4", "vcodec:h264,fps:30,acodec:aac"),
+    WEBM("webm", "vext:webm,acodec:opus"),
     // مصفوفة Matroska تقبلُ كلَّ ترميزٍ فلا تحتاجُ تفضيلاً في الاختيار
     MKV("mkv", null),
 }
@@ -152,12 +162,24 @@ object Downloader {
     /**
      * مجلَّد عملٍ خاصّ بالتطبيق؛ النقل إلى معرض الوسائط يجري بعد الاكتمال.
      *
-     * ولكلِّ مهمّةٍ مجلَّدُها: كانَ المجلَّدُ واحداً يُمسَحُ في مطلعِ كلِّ تنزيل، فلو
+     * ولكلِّ مهمّةٍ مجلَّدُها باسمِ معرِّفِها: كانَ المجلَّدُ واحداً يُمسَحُ في مطلعِ كلِّ تنزيل، فلو
      * جرى تنزيلان معاً محا أحدُهما ما نزّلَه الآخرُ لتوِّه.
      */
     fun stagingDir(context: Context, name: String = "video"): File =
         File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "staging/$name")
             .apply { mkdirs() }
+
+    fun dropStaging(context: Context, name: String) {
+        runCatching { stagingDir(context, name).deleteRecursively() }
+    }
+
+    /** بقايا تشغيلٍ قُتِلَ في منتصفِه. ولا يُمَسُّ مجلَّدُ الاقتصاص: له خدمتُه. */
+    fun sweepStaging(context: Context) {
+        runCatching {
+            stagingDir(context, "trim").parentFile?.listFiles()
+                ?.filter { it.name != "trim" }?.forEach { it.deleteRecursively() }
+        }
+    }
 
     /**
      * نوعُ المهمّة: أقسامٌ مستقلّةٌ في الواجهةِ تعملُ معاً. و[FILE] رابطٌ مباشرٌ يُنزَّلُ
@@ -270,10 +292,19 @@ object Downloader {
         processId: String,
         onProgress: (percent: Float, etaSeconds: Long, line: String) -> Unit,
         onFileReady: ((File) -> Unit)? = null,
+        /** عددُ الأجزاءِ المتوازيةِ لبثٍّ مقطَّع. */
+        connections: Int = 1,
+        onConvert: (Float) -> Unit = {},
     ): Result<List<File>> = withContext(Dispatchers.IO) {
+        fun finish(f: File): File {
+            if ((job as? Job.Video)?.container != VideoFormat.MP4) return f
+            val r = universal(context, f, processId, onConvert)
+            stopIfCancelled(processId)
+            return r
+        }
         runCatching {
             try {
-                val out = stagingDir(context, if (job is Job.Audio) "audio" else "video")
+                val out = stagingDir(context, processId)
                 out.listFiles()?.forEach { it.delete() }   // بقايا محاولةٍ سابقة
                 stagings[processId] = out
                 val failure = Failure()
@@ -288,15 +319,15 @@ object Downloader {
                 // المسلك الأوّل: نطلب من الخادم الجزءَ وحدَه فلا يُنزَّل ما لا يُراد،
                 // وهو على الهاتف توفيرٌ حقيقيّ في البيانات والوقت معاً.
                 val first =
-                    attempt(context, job, section, processId, out, failure, onProgress, onFileReady)
+                    attempt(context, job, section, processId, out, failure, onProgress, onFileReady, connections)
                 // قبلَ الحكمِ على المحاولةِ الأولى: سقوطُها قتلاً ليس سقوطَها فشلاً
                 stopIfCancelled(processId)
                 // وما سُلِّمَ أثناءَ العملِ نجاحٌ وإن خلت القائمةُ الأخيرة: قائمةٌ سقطَ
                 // آخرُ عناصرِها كانت تُعَدُّ فاشلةً كلَّها وقد حُفِظَ ما قبلَه في المعرض
                 if (first.isNotEmpty() || failure.delivered > 0) {
-                    return@runCatching if (section != null)
+                    return@runCatching (if (section != null)
                         listOf(trim(context, first.first(), section, processId))
-                    else first
+                    else first).map(::finish)
                 }
 
                 // ويرفض بعضُ المواقع — يوتيوب منها — أن يجلب ffmpeg نطاقاً من روابطها
@@ -305,13 +336,28 @@ object Downloader {
                 if (section == null) error(failure.message ?: "no output file was produced")
 
                 out.listFiles()?.forEach { it.delete() }
-                val whole = attempt(context, job, null, processId, out, failure, onProgress)
+                val whole = attempt(context, job, null, processId, out, failure, onProgress, null, connections)
                     .firstOrNull() ?: error(failure.message ?: "no output file was produced")
                 stopIfCancelled(processId)
-                listOf(trim(context, whole, section, processId))
+                listOf(finish(trim(context, whole, section, processId)))
             } finally {
                 release(processId)
             }
+        }
+    }
+
+    /**
+     * يجعلُ الملفَّ صالحاً لكلِّ جهازٍ إن خالف. و[early] لما يُحفَظُ من قائمةٍ وبقيّتُها تنزل:
+     * عمليّتاهما قد تجريانِ معاً فلكلٍّ مقبضُه.
+     */
+    fun universal(
+        context: Context, file: File, processId: String, onPercent: (Float) -> Unit, early: Boolean = false,
+    ): File {
+        val key = if (early) "$processId#early" else processId
+        return try {
+            Codec.makeUniversal(context, file, onProcess = { trimmers[key] = it }, onPercent = onPercent)
+        } finally {
+            trimmers.remove(key)
         }
     }
 
@@ -341,6 +387,7 @@ object Downloader {
         val orphans = stagings[processId]?.let { runCatching { workersOf(it) }.getOrNull() }.orEmpty()
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
         runCatching { trimmers.remove(processId)?.destroy() }
+        runCatching { trimmers.remove("$processId#early")?.destroy() }
         orphans.forEach { pid -> runCatching { android.os.Process.killProcess(pid) } }
     }
 
@@ -408,11 +455,13 @@ object Downloader {
         failure: Failure,
         onProgress: (Float, Long, String) -> Unit,
         onFileReady: ((File) -> Unit)? = null,
+        connections: Int = 1,
     ): List<File> {
         /** ما سُلِّمَ أثناءَ العمل، فلا يُسلَّمُ ثانيةً في النهاية. */
         val delivered = java.util.Collections.synchronizedSet(HashSet<String>())
         val request = YoutubeDLRequest(sanitize(job.url)).apply {
             addOption("--no-mtime")
+            if (connections > 1) addOption("--concurrent-fragments", connections)
             if (job.playlist != null) {
                 // ترتيبُ العناصرِ يُكتَبُ في الاسم، فيبقى ترتيبُ القائمةِ ظاهراً في
                 // المجلَّد مهما رتّبَه عارضُ الوسائطِ أبجديّاً
@@ -428,7 +477,9 @@ object Downloader {
             section?.let { addOption("--download-sections", it.toArg()) }
             when (job) {
                 is Job.Video -> {
-                    addOption("-f", job.quality.selector)
+                    addOption("-f",
+                        if (job.container == VideoFormat.MP4) "$UNIVERSAL/${job.quality.selector}"
+                        else job.quality.selector)
                     // ترتيبٌ واحدٌ يجمعُ القيدَين: yt-dlp يقبلُ `-S` مرّةً واحدةً
                     // بقائمةٍ مفصولةٍ بفواصل، وتكرارُ الخيارِ يُلغي أوّلَه
                     val sort = listOfNotNull(job.quality.sort, job.container.sortKey)
@@ -462,7 +513,7 @@ object Downloader {
                     }
                 }
             val produced = out.listFiles()
-                ?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }
+                ?.filter { it.isFile && it.length() > 0 && !WORKING.containsMatchIn(it.name) }
                 ?.filter { !IMAGE.containsMatchIn(it.name) }
                 ?.filter { it.name !in delivered }
                 ?.sortedBy { it.name }
@@ -513,6 +564,8 @@ object Downloader {
             if (WORKING.containsMatchIn(f.name)) return@forEach
             if (IMAGE.containsMatchIn(f.name)) return@forEach
             delivered.add(f.name)
+            // وقد يصيرُ MP4 بعدَ تحويلِه، فلا يُسلَّمُ ثانيةً باسمِه الجديد
+            delivered.add("${f.nameWithoutExtension}.mp4")
             onFileReady(f)
         }
     }

@@ -4,13 +4,18 @@ import android.webkit.MimeTypeMap
 import com.gnutux.gmd.download.Downloader
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * تنزيلُ رابطٍ مباشرٍ — ملفٌّ بعينِه لا صفحةُ موقعٍ يُستخرَجُ منها مقطع.
@@ -28,6 +33,8 @@ object FileFetcher {
 
     private class Live(val cancelled: AtomicBoolean = AtomicBoolean(false)) {
         @Volatile var connection: HttpURLConnection? = null
+        /** اتّصالاتُ الأجزاءِ المتوازية، لتُقطَعَ كلُّها عندَ الإلغاء. */
+        val parts: MutableSet<HttpURLConnection> = ConcurrentHashMap.newKeySet()
     }
 
     private val live = ConcurrentHashMap<String, Live>()
@@ -38,6 +45,7 @@ object FileFetcher {
             l.cancelled.set(true)
             // قطعُ الاتّصالِ يُوقِظُ القراءةَ المعلَّقةَ فوراً بدلَ انتظارِ مهلتِها
             runCatching { l.connection?.disconnect() }
+            l.parts.forEach { c -> runCatching { c.disconnect() } }
         }
     }
 
@@ -54,6 +62,7 @@ object FileFetcher {
         url: String,
         dir: File,
         processId: String,
+        connections: Int = 1,
         onProgress: (percent: Float, etaSeconds: Long, done: Long, total: Long) -> Unit,
     ): Result<File> {
         val state = Live()
@@ -66,15 +75,7 @@ object FileFetcher {
             var hops = 0
             while (true) {
                 if (state.cancelled.get()) throw Cancelled()
-                conn = (target.openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    // اسمٌ عامٌّ لا يكشفُ شيئاً عن الجهازِ أو صاحبِه؛ وبعضُ الخوادمِ
-                    // يرفضُ طلباً بلا عميلٍ مُسمّى
-                    setRequestProperty("User-Agent", "GMD-PHONE")
-                    setRequestProperty("Accept-Encoding", "identity")
-                }
+                conn = open(target)
                 state.connection = conn
                 val code = conn.responseCode
                 if (code in 300..399 && code != 304) {
@@ -111,6 +112,24 @@ object FileFetcher {
             )
             dir.mkdirs()
             val out = File(dir, "$name.part").also { part = it }
+            if (connections > 1 && total >= MIN_SPLIT &&
+                conn.getHeaderField("Accept-Ranges")?.contains("bytes", true) == true
+            ) {
+                val validator = conn.getHeaderField("ETag")?.takeIf { !it.startsWith("W/") }
+                    ?: conn.getHeaderField("Last-Modified")
+                conn.disconnect()
+                if (fetchSplit(target, out, total, validator, connections, state, onProgress)) {
+                    val final = uniqueIn(dir, name)
+                    if (!out.renameTo(final)) throw IOException("could not finish ${final.name}")
+                    part = null
+                    return Result.success(final)
+                }
+                // خادمٌ أعلنَ القبولَ ولم يلتزم: يُنزَّلُ الملفُّ دفعةً واحدة
+                if (state.cancelled.get()) throw Cancelled()
+                conn = open(target)
+                state.connection = conn
+                if (conn.responseCode != HttpURLConnection.HTTP_OK) throw IOException("HTTP ${conn.responseCode}")
+            }
             var done = 0L
             var lastTick = 0L
             val started = System.currentTimeMillis()
@@ -152,6 +171,111 @@ object FileFetcher {
             part?.delete()
             runCatching { state.connection?.disconnect() }
             live.remove(processId)
+        }
+    }
+
+    private fun open(url: URL): HttpURLConnection =
+        (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            // اسمٌ عامٌّ لا يكشفُ شيئاً عن الجهازِ أو صاحبِه؛ وبعضُ الخوادمِ
+            // يرفضُ طلباً بلا عميلٍ مُسمّى
+            setRequestProperty("User-Agent", "GMD-PHONE")
+            setRequestProperty("Accept-Encoding", "identity")
+        }
+
+    /** الخادمُ ردَّ بغيرِ الجزءِ المطلوب، أو تبدّلَ الملفُّ تحتَنا. */
+    private class NotRanged : IOException("the server does not serve ranges")
+
+    private class Chunk(var pos: Long, val end: Long, var failures: Int = 0)
+
+    /**
+     * تنزيلٌ بعدّةِ اتّصالاتٍ معاً، كلٌّ منها يأخذُ قطعةً من الملفِّ ثمّ التي تليها.
+     *
+     * والقطعُ أكثرُ من الاتّصالات: اتّصالٌ بطيءٌ لا يحبسُ ثُمنَ الملفّ، ومن فرغَ أخذَ غيرَها.
+     * وقطعةٌ انقطعت تُكمَلُ من موضعِها، فانقطاعُ الشبكةِ لحظةً لا يُسقِطُ التنزيل.
+     * يُعيدُ `false` إن لم يلتزم الخادمُ بالأجزاء، فيُعادُ الطلبُ كاملاً.
+     */
+    private fun fetchSplit(
+        url: URL, out: File, total: Long, validator: String?, connections: Int, state: Live,
+        onProgress: (Float, Long, Long, Long) -> Unit,
+    ): Boolean {
+        RandomAccessFile(out, "rw").use { it.setLength(total) }
+        val size = (total / (connections * 4L)).coerceIn(1L shl 20, 32L shl 20)
+        val queue = ConcurrentLinkedDeque<Chunk>()
+        var at = 0L
+        while (at < total) { queue.add(Chunk(at, minOf(at + size, total) - 1)); at += size }
+        val done = AtomicLong(0)
+        val failure = AtomicReference<IOException?>(null)
+        val unfinished = AtomicInteger(queue.size)
+
+        fun worker() {
+            while (!state.cancelled.get() && failure.get() == null && unfinished.get() > 0) {
+                val chunk = queue.pollFirst() ?: run { Thread.sleep(100); null } ?: continue
+                val before = chunk.pos
+                try {
+                    fetchChunk(url, out, chunk, total, validator, state, done)
+                    unfinished.decrementAndGet()
+                } catch (e: NotRanged) {
+                    failure.compareAndSet(null, e)
+                } catch (e: IOException) {
+                    chunk.failures = if (chunk.pos > before) 1 else chunk.failures + 1
+                    if (chunk.failures > MAX_CHUNK_FAILURES) failure.compareAndSet(null, e)
+                    queue.addFirst(chunk)
+                    if (!state.cancelled.get()) Thread.sleep(500L * chunk.failures)
+                }
+            }
+        }
+
+        val threads = List(connections) { Thread { runCatching { worker() }.onFailure {
+            failure.compareAndSet(null, IOException(it.message ?: it::class.java.simpleName))
+        } }.apply { start() } }
+        val started = System.currentTimeMillis()
+        while (threads.any { it.isAlive }) {
+            Thread.sleep(TICK_MS)
+            val got = done.get()
+            val rate = got / ((System.currentTimeMillis() - started).coerceAtLeast(1) / 1000.0)
+            onProgress(got * 100f / total, if (rate > 0) ((total - got) / rate).toLong() else -1, got, total)
+        }
+        if (state.cancelled.get()) throw Cancelled()
+        failure.get()?.let { if (it is NotRanged) return false else throw it }
+        if (done.get() != total) throw IOException("connection closed early (${done.get()} of $total bytes)")
+        return true
+    }
+
+    private fun fetchChunk(
+        url: URL, out: File, chunk: Chunk, total: Long, validator: String?, state: Live, done: AtomicLong,
+    ) {
+        val conn = open(url)
+        state.parts.add(conn)
+        try {
+            conn.setRequestProperty("Range", "bytes=${chunk.pos}-${chunk.end}")
+            validator?.let { conn.setRequestProperty("If-Range", it) }
+            when (val code = conn.responseCode) {
+                HttpURLConnection.HTTP_PARTIAL -> Unit
+                HttpURLConnection.HTTP_OK, 416 -> throw NotRanged()
+                else -> throw IOException("HTTP $code")
+            }
+            val range = conn.getHeaderField("Content-Range").orEmpty().replace(" ", "").lowercase(Locale.ROOT)
+            if (!range.startsWith("bytes${chunk.pos}-") || !range.endsWith("/$total")) throw NotRanged()
+            RandomAccessFile(out, "rw").use { file ->
+                file.seek(chunk.pos)
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(BUFFER)
+                    while (chunk.pos <= chunk.end) {
+                        if (state.cancelled.get()) throw Cancelled()
+                        val n = input.read(buf, 0, minOf(buf.size.toLong(), chunk.end - chunk.pos + 1).toInt())
+                        if (n < 0) throw IOException("connection closed early")
+                        file.write(buf, 0, n)
+                        chunk.pos += n
+                        done.addAndGet(n.toLong())
+                    }
+                }
+            }
+        } finally {
+            state.parts.remove(conn)
+            runCatching { conn.disconnect() }
         }
     }
 
@@ -207,6 +331,9 @@ object FileFetcher {
     private const val READ_TIMEOUT_MS = 60_000
     private const val MAX_REDIRECTS = 10
     private const val BUFFER = 64 * 1024
+    /** ما دونَه ينزلُ في لحظةٍ باتّصالٍ واحد. */
+    private const val MIN_SPLIT = 4L * 1024 * 1024
+    private const val MAX_CHUNK_FAILURES = 5
     private const val TICK_MS = 250L
     private const val MAX_NAME = 180
     /** يُبقى هذا القدرُ حرّاً بعدَ الملفّ: النسخُ إلى مجلَّدِ التنزيلاتِ يحتاجُ مثلَه. */

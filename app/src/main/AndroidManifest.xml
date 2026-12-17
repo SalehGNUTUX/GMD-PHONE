@@ -35,6 +35,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:networkSecurityConfig="@xml/network_security"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.GMD">
 

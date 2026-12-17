@@ -342,7 +342,9 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
         // ومدخلاتُ السجلِّ الموسومةُ «سارية» ولا مهمّةَ لها: خدمةٌ قُتِلت مع عمليّتِها
         // فلم يُكتَب ختامُها. تُختَمُ ملغاةً بدلَ أن تبقى تكذبُ على صاحبِها.
         viewModelScope.launch {
-            HistoryStore.settleOrphans(getApplication(), jobs.values.map { it.entryId }.toSet())
+            HistoryStore.settleOrphans(getApplication(), 
+                jobs.values.map { it.entryId }.toSet() +
+                    DownloadService.queued.value.map { it.entryId })
         }
     }
 
@@ -405,6 +407,9 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
     // ── اقتصاصُ ملفٍّ من الجهاز ────────────────────────────────────────────────
     // حالةٌ مستقلّةٌ عن حقولِ الاقتصاصِ عندَ التنزيل: الشاشتانِ تعملانِ على مادّتَين
     // مختلفتَين، وخلطُهما يجعلُ اختيارَ ملفٍّ يُبدِّلُ حدَّي رابطٍ قيدَ التنزيل.
+    /** مادّةُ شاشةِ التقليص. */
+    val shrinkSource = MutableStateFlow<Trimmer.Source?>(null)
+
     private val _trimSource = MutableStateFlow<Trimmer.Source?>(null)
     val trimSource: StateFlow<Trimmer.Source?> = _trimSource
     val trimStart = MutableStateFlow("")
@@ -439,6 +444,8 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
     val autoCheckUpdates = settings.autoCheckUpdates
     val allowPrerelease = settings.allowPrerelease
     val squareCards = settings.squareCards
+    val connections = settings.connections
+    fun setConnections(value: Int) = viewModelScope.launch { settings.setConnections(value) }
 
     fun loadYtDlpVersion() {
         viewModelScope.launch { _ytdlpVersion.value = Downloader.version(getApplication()) }
