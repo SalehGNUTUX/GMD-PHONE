@@ -234,7 +234,11 @@ class DownloadService : Service() {
         val url = intent.getStringExtra(EXTRA_URL).orEmpty()
         val isFile = intent.getBooleanExtra(EXTRA_IS_FILE, false)
         val isAudio = !isFile && intent.getBooleanExtra(EXTRA_IS_AUDIO, false)
-        val kind = when { isFile -> Kind.FILE; isAudio -> Kind.AUDIO; else -> Kind.VIDEO }
+        val kind = when {
+            isFile -> if (Extra.of(intent.getStringExtra(EXTRA_CHOICE).orEmpty()) != null) Kind.EXTRA else Kind.FILE
+            isAudio -> Kind.AUDIO
+            else -> Kind.VIDEO
+        }
         if (url.isBlank()) { settleForeground(); return START_NOT_STICKY }
         val id = newId()
         // مهمّةٌ جاريةٌ في القسمِ نفسِه لا تُستبدَلُ من تحتِها: يُصَفُّ الطلبُ بعدَها.
@@ -328,6 +332,7 @@ class DownloadService : Service() {
         acquireWakeLock()
 
         if (kind == Kind.FILE) { runFile(kind, runner); return }
+        if (kind == Kind.EXTRA) { runExtra(kind, runner, Extra.valueOf(choice)); return }
 
         val job: Job = if (isAudio) {
             Job.Audio(url,
@@ -501,17 +506,70 @@ class DownloadService : Service() {
         }
     }
 
+    /** ترجماتٌ أو غلافٌ إلى `Download/GMD`، والشاملُ مجلَّدٌ باسمِ المقطعِ فيها. */
+    private fun runExtra(kind: Kind, runner: Runner, extra: Extra) {
+        scope.launch {
+            setProgress(kind, Progress.Running(0f, -1, ""))
+            var phase = Phase.DOWNLOADING
+            val connections = Settings(applicationContext).connections.first()
+            fun show(percent: Float, eta: Long, p: Phase) {
+                if (!live(kind, runner)) return
+                setProgress(kind, Progress.Running(percent, eta, "", p))
+                notifyOngoing()
+            }
+            suspend fun attemptRun() = Downloader.runExtra(
+                applicationContext, runner.attempt.url, extra, runner.processId, connections,
+                onProgress = { percent, eta, line ->
+                    Downloader.Watch.phaseOf(line)?.let { phase = it }
+                    show(percent, eta, phase)
+                },
+                onConvert = { show(it, -1, Phase.CONVERTING) },
+            )
+            var result = attemptRun()
+            if (result.isFailure && live(kind, runner) && refreshTool(result) && live(kind, runner)) result = attemptRun()
+            if (!live(kind, runner)) return@launch
+            result.fold(
+                onSuccess = { files ->
+                    setProgress(kind, Progress.Running(100f, -1, "", Phase.SAVING))
+                    notifyOngoing(force = true)
+                    val folder = if (extra == Extra.COMPLETE)
+                        PlaylistInfo(files.first().nameWithoutExtension, emptyList()).folderName() else null
+                    val saved = files.map { MediaStoreSaver.saveDownload(applicationContext, it, folder) }
+                    // أكبرُها أوّلُها: الفيديو في الشامل، فهو ما يُفتَحُ ويُشارَك
+                    val main = saved.firstNotNullOfOrNull { it.getOrNull() }
+                    if (main == null) fail(kind, runner,
+                        saved.firstNotNullOfOrNull { it.exceptionOrNull() } ?: IllegalStateException("nothing could be saved"))
+                    else {
+                        closeRecord(runner, Outcome.SUCCESS, null, main.uri.toString(), main.displayName,
+                            main.relativePath, bytes = saved.sumOf { it.getOrNull()?.bytes ?: 0L })
+                        setProgress(kind, Progress.Done(main.displayName, main.relativePath, main.uri.toString(),
+                            saved.count { it.isSuccess }))
+                        notifyTerminal(kind, getString(R.string.notif_done), main.displayName, main)
+                    }
+                },
+                onFailure = {
+                    fail(kind, runner, if (it.message == Downloader.NO_SUBTITLES)
+                        IllegalStateException(getString(R.string.extra_no_subs)) else it)
+                },
+            )
+            Downloader.dropStaging(applicationContext, runner.processId)
+            withContext(Dispatchers.Main) {
+                runners.remove(kind, runner)
+                advance(kind)
+            }
+        }
+    }
+
     /** يُحدِّثُ yt-dlp إن كانَ العطبُ ممّا يُصلِحُه ذلك. يُعيدُ `true` إن تبدّلت النسخة. */
     private suspend fun refreshTool(result: Result<*>): Boolean {
         val message = result.exceptionOrNull()?.message ?: return false
         if (!STALE_TOOL.containsMatchIn(message)) return false
-        // قسمٌ آخرُ يعملُ بالنسخةِ نفسِها: لا تُبدَّلُ من تحتِه
-        if (runners.keys.count { it != Kind.FILE } > 1) return false
         val settings = Settings(applicationContext)
         if (System.currentTimeMillis() - settings.lastToolUpdate.first() < TOOL_INTERVAL_MS) return false
+        // وإن كانَ قسمٌ آخرُ يعملُ بالنسخةِ نفسِها رُدَّ بـBUSY: لا تُبدَّلُ من تحتِه
         val status = Downloader.updateYtDlp(applicationContext).getOrNull() ?: return false
-        settings.markToolUpdated()
-        return !status.equals("UNCHANGED", ignoreCase = true) && !status.startsWith("ALREADY", ignoreCase = true)
+        if (status != Downloader.ToolUpdate.BUSY) settings.markToolUpdated()
+        return status == Downloader.ToolUpdate.UPDATED
     }
 
     /** «12.4 MB / 80.0 MB» — بأرقامٍ لاتينيّةٍ في كلِّ لغة. */
@@ -679,6 +737,7 @@ class DownloadService : Service() {
             Kind.AUDIO -> R.string.menu_audio
             Kind.VIDEO -> R.string.menu_video
             Kind.FILE -> R.string.menu_direct
+            Kind.EXTRA -> R.string.menu_extra
         }
     )
 
@@ -864,7 +923,8 @@ class DownloadService : Service() {
         private val STALE_TOOL = Regex(
             "HTTP Error 403|Unable to extract|nsig|Sign in to confirm|Requested format is not available|Cannot parse data",
             RegexOption.IGNORE_CASE)
-        private const val TOOL_INTERVAL_MS = 12 * 60 * 60 * 1000L
+        /** التحديثُ يجري عندَ كلِّ فتح؛ وهذا لما تقادمَ والتطبيقُ مفتوح. */
+        private const val TOOL_INTERVAL_MS = 60 * 60 * 1000L
         private const val NOTIFY_INTERVAL_MS = 500L
         private const val WAKE_TIMEOUT_MS = 30 * 60 * 1000L
         private const val WAKE_RENEW_MS = 5 * 60 * 1000L

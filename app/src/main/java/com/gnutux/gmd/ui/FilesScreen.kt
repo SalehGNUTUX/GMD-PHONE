@@ -440,7 +440,7 @@ private fun FileRow(entry: FileEntry, source: String?, onDelete: () -> Unit) {
 }
 
 @Composable
-private fun FileDoneCard(done: Progress.Done) {
+internal fun FileDoneCard(done: Progress.Done) {
     val context = LocalContext.current
     val uri = remember(done.uri) { Uri.parse(done.uri) }
     val mime = remember(done.displayName) { FileLibrary.mimeOf(done.displayName) }
@@ -467,7 +467,7 @@ private fun FileDoneCard(done: Progress.Done) {
  * يُعرَفُ كلٌّ منها؛ وما عداها — خطأُ نظامٍ غيرُ متوقَّع — يُعرَضُ كما هو تحتَ الرسالة.
  */
 @Composable
-private fun FileFailureCard(message: String, onRetry: () -> Unit) {
+internal fun FileFailureCard(message: String, onRetry: () -> Unit) {
     val http = Regex("""^HTTP (\d{3})""").find(message)?.groupValues?.get(1)
     val friendly = when {
         http != null -> stringResource(R.string.err_http, http)

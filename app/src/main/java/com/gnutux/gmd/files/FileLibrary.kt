@@ -79,7 +79,7 @@ object FileLibrary {
     @Suppress("DEPRECATION")
     private fun listLegacy(context: Context): List<FileEntry> {
         val dir = File(Environment.getExternalStorageDirectory(), RELATIVE)
-        return dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }?.map { f ->
+        return dir.walkTopDown().maxDepth(2).filter { it.isFile && !it.name.endsWith(".part") }.map { f ->
             FileEntry(
                 uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f),
                 name = f.name,
@@ -88,7 +88,7 @@ object FileLibrary {
                 mime = mimeOf(f.name),
                 legacyFile = f,
             )
-        }.orEmpty()
+        }.toList()
     }
 
     /**

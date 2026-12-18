@@ -5,18 +5,25 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,6 +34,7 @@ import com.gnutux.gmd.download.AudioFormat
 import com.gnutux.gmd.download.DownloadService
 import com.gnutux.gmd.download.Downloader.Kind
 import com.gnutux.gmd.download.Downloader.Phase
+import com.gnutux.gmd.download.Extra
 import com.gnutux.gmd.download.Progress
 import com.gnutux.gmd.download.Quality
 import com.gnutux.gmd.files.FileCategory
@@ -36,6 +44,7 @@ import com.gnutux.gmd.history.HistoryEntry
 import com.gnutux.gmd.history.HistoryStore
 import com.gnutux.gmd.history.Outcome
 import com.gnutux.gmd.media.Codec
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -43,12 +52,17 @@ import java.util.Locale
 private enum class TaskState { ALL, ACTIVE, DONE, STOPPED }
 
 private val HistoryEntry.kind: Kind
-    get() = when { isFile -> Kind.FILE; isAudio -> Kind.AUDIO; else -> Kind.VIDEO }
+    get() = when { isFile -> if (Extra.of(choice) != null) Kind.EXTRA else Kind.FILE; isAudio -> Kind.AUDIO; else -> Kind.VIDEO }
 
 /** نوعُ المهمّة: من ملفِّها، وقبلَ نزولِه ممّا طُلِب. */
 private val HistoryEntry.type: FileCategory
     get() = when {
         !isFile -> if (isAudio) FileCategory.AUDIO else FileCategory.VIDEO
+        savedName == null && Extra.of(choice) != null -> when (Extra.of(choice)) {
+            Extra.SUBS -> FileCategory.DOCUMENTS
+            Extra.COVER -> FileCategory.IMAGES
+            else -> FileCategory.VIDEO
+        }
         else -> FileKinds.categoryOf(FileKinds.extOf(
             savedName ?: Uri.parse(url).lastPathSegment.orEmpty()))
     }
@@ -93,7 +107,54 @@ fun TasksScreen(onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit,
         TaskState.STOPPED -> !e.active && e.outcome != Outcome.SUCCESS
     }
 
+    // ما حُدِّدَ بالنقرِ المطوّل، ولا يبقى فيه ما لم يعد في القائمة
+    var picked by rememberSaveable(stateSaver = listSaver<Set<Long>, Long>({ it.toList() }, { it.toSet() })) {
+        mutableStateOf(emptySet())
+    }
+    var confirm by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val shown = all.filter { state.has(it) && (type == null || it.type == type) }
+    val chosen = shown.filter { it.id in picked }
+    val selecting = chosen.isNotEmpty()
+    BackHandler(enabled = selecting) { picked = emptySet() }
+
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(stringResource(R.string.tasks_remove)) },
+        text = {
+            Text(stringResource(R.string.tasks_remove_confirm, chosen.size) +
+                if (chosen.any { it.active }) "\n" + stringResource(R.string.tasks_remove_active) else "")
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                confirm = false
+                // المنتظرُ قبلَ الجاري: إيقافُ الجاري يبدأُ ما بعدَه في الطابور
+                chosen.filter { it.outcome == Outcome.QUEUED }.forEach { DownloadService.unqueue(context, it.id) }
+                chosen.filter { it.outcome == Outcome.RUNNING && jobs[it.kind]?.entryId == it.id }
+                    .forEach { DownloadService.stop(context, it.kind) }
+                val ids = chosen.map { it.id }.toSet()
+                picked = emptySet()
+                scope.launch { HistoryStore.remove(context, ids) }
+            }) { Text(stringResource(R.string.gallery_delete)) }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
+    )
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (selecting) Card(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.gallery_selected, chosen.size), Modifier.weight(1f))
+                val everything = chosen.size == shown.size
+                TextButton(onClick = { picked = if (everything) emptySet() else shown.map { it.id }.toSet() }) {
+                    Text(stringResource(if (everything) R.string.gallery_select_none else R.string.gallery_select_all))
+                }
+                IconButton(onClick = { confirm = true }) {
+                    Icon(Icons.Filled.Delete, stringResource(R.string.gallery_delete), tint = MaterialTheme.colorScheme.error)
+                }
+                IconButton(onClick = { picked = emptySet() }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
+            }
+        } else Text(stringResource(R.string.tasks_hold_hint), style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
                 TaskState.ALL to R.string.files_all,
@@ -119,7 +180,6 @@ fun TasksScreen(onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit,
             }
         }
 
-        val shown = all.filter { state.has(it) && (type == null || it.type == type) }
         if (shown.isEmpty()) {
             Text(stringResource(R.string.tasks_none_here), Modifier.padding(24.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -131,27 +191,38 @@ fun TasksScreen(onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit,
             key(e.id) {
                 val live = (progress[e.kind] as? Progress.Running)
                     ?.takeIf { e.outcome == Outcome.RUNNING && jobs[e.kind]?.entryId == e.id }
-                TaskCard(e, live, onRetry, onPlay, onOpenGallery)
+                TaskCard(e, live, onRetry, onPlay, onOpenGallery, selecting, e.id in picked) {
+                    picked = if (e.id in picked) picked - e.id else picked + e.id
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun TaskCard(
     e: HistoryEntry, live: Progress.Running?,
     onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit, onOpenGallery: () -> Unit,
+    selecting: Boolean, selected: Boolean, onPick: () -> Unit,
 ) {
     val context = LocalContext.current
     val copied = stringResource(R.string.files_link_copied)
     val failed = e.outcome == Outcome.FAILED
 
-    ElevatedCard(Modifier.fillMaxWidth()) {
+    val haptic = LocalHapticFeedback.current
+    ElevatedCard(
+        Modifier.fillMaxWidth().clip(CardDefaults.elevatedShape).combinedClickable(
+            onClick = { if (selecting) onPick() },
+            onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onPick() },
+        ).semantics { if (selecting) this.selected = selected },
+        colors = if (selected) CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            else CardDefaults.elevatedCardColors(),
+    ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(categoryIcon(e.type), null, tint = MaterialTheme.colorScheme.primary)
+                Icon(if (selected) Icons.Filled.CheckCircle else categoryIcon(e.type), null, tint = MaterialTheme.colorScheme.primary)
                 Text(
                     e.savedName ?: e.playlistTitle?.ifBlank { null } ?: e.title
                         ?: (if (e.isFile) Uri.parse(e.url).lastPathSegment?.ifBlank { null } else null) ?: e.url,
@@ -164,21 +235,19 @@ private fun TaskCard(
                     color = when {
                         failed -> MaterialTheme.colorScheme.error
                         e.outcome == Outcome.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
-                        // اللونُ المميِّزُ أحمر، فيلتبسُ النجاحُ بالفشلِ لو لُوِّنَ به
-                        e.outcome == Outcome.SUCCESS ->
-                            if (isSystemInDarkTheme()) Color(0xFF4ADE80) else Color(0xFF15803D)
+                        e.outcome == Outcome.SUCCESS -> MaterialTheme.colorScheme.success
                         else -> MaterialTheme.colorScheme.onSurface
                     },
                 )
             }
 
             if (e.outcome == Outcome.RUNNING) {
-                if (live != null) JobProgress(live, showLine = e.isFile)
+                if (live != null) JobProgress(live, showLine = e.kind == Kind.FILE)
                 else LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
             val quality = when {
-                e.isFile -> null
+                e.isFile -> extraLabel(e.choice)?.let { stringResource(it) }
                 e.isAudio -> runCatching { AudioFormat.valueOf(e.choice).ext.uppercase(Locale.ROOT) }.getOrNull()
                 else -> runCatching { Quality.valueOf(e.choice) }.getOrNull()?.let { q ->
                     listOfNotNull(if (q == Quality.BEST) null else q.name.drop(1) + "p",
@@ -209,7 +278,8 @@ private fun TaskCard(
                 )
             }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // أثناءَ التحديدِ النقرةُ للاختيارِ وحدَه
+            if (!selecting) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val uri = e.savedUri?.let(Uri::parse)
                 when {
                     e.outcome == Outcome.RUNNING ->

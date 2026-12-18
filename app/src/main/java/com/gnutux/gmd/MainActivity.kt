@@ -3,15 +3,22 @@ package com.gnutux.gmd
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gnutux.gmd.data.ThemeMode
+import com.gnutux.gmd.data.ThemePrefs
 import com.gnutux.gmd.data.LocalePrefs
 import com.gnutux.gmd.ui.GmdApp as GmdUi
 import com.gnutux.gmd.ui.GmdTheme
@@ -20,6 +27,7 @@ import com.gnutux.gmd.ui.GmdViewModel
 class MainActivity : ComponentActivity() {
 
     private var sharedUrl by mutableStateOf<String?>(null)
+    private var systemDark by mutableStateOf(false)
 
     private val askNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -39,11 +47,46 @@ class MainActivity : ComponentActivity() {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        systemDark = isNight(resources.configuration)
         setContent {
-            GmdTheme {
+            val mode by ThemePrefs.mode(this).collectAsStateWithLifecycle()
+            val dark = when (mode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            LaunchedEffect(dark) { paintWindow(dark) }
+            GmdTheme(dark) {
                 val vm: GmdViewModel = viewModel()
                 GmdUi(vm = vm, incomingUrl = sharedUrl, onUrlConsumed = { sharedUrl = null })
             }
+        }
+    }
+
+    /**
+     * سمةُ النظامِ تُؤخَذُ من هنا لا من `isSystemInDarkTheme`: السياقُ المغلَّفُ باللغةِ يُثبِّتُ
+     * إعداداتِه كلَّها عندَ الإنشاء، فلا يرى Compose تبدُّلَ السمةِ والتطبيقُ مفتوح.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        systemDark = isNight(newConfig)
+    }
+
+    private fun isNight(c: Configuration) =
+        c.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+    /** ما حولَ Compose من النافذة: أرضيّتُها والشريطانِ وأيقوناتُهما. */
+    @Suppress("DEPRECATION")
+    private fun paintWindow(dark: Boolean) {
+        val background = (if (dark) 0xFF0B0B0D else 0xFFFAF9F8).toInt()
+        window.setBackgroundDrawable(ColorDrawable(background))
+        window.statusBarColor = background
+        // قبلَ أندرويد 8 لا تُعتَّمُ أزرارُ الشريطِ السفليّ، فيبقى داكناً كي تُرى
+        window.navigationBarColor =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) background else 0xFF0B0B0D.toInt()
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
         }
     }
 

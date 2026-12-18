@@ -1,11 +1,12 @@
 package com.gnutux.gmd.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material3.ColorScheme
 
 // لوحة GMD كما هي في نسخة سطح المكتب: أرضيّة شبه سوداء ولمسة حمراء
 private val GmdRed        = Color(0xFFDC2626)
@@ -46,7 +47,11 @@ private val LightColors = lightColorScheme(
     outline = Color(0xFFDBD7D5),
 )
 
+/** لونُ النجاح: اللونُ المميِّزُ أحمر، فيلتبسُ النجاحُ بالفشلِ لو لُوِّنَ به. */
+val ColorScheme.success: Color
+    get() = if (background.luminance() < 0.5f) Color(0xFF4ADE80) else Color(0xFF15803D)
+
 @Composable
-fun GmdTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun GmdTheme(dark: Boolean, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
 }

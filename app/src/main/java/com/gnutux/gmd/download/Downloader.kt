@@ -8,6 +8,8 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.YoutubeDLResponse
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -149,7 +151,21 @@ data class MediaInfo(
     val ext: String,
     val views: String,
     val thumbnail: String?,
+    /** نصُّ صندوقِ الوصفِ كما كتبَه صاحبُه؛ فارغٌ إن لم يكن. */
+    val description: String = "",
 )
+
+/** عنوانُ رابطٍ ونصُّ وصفِه، مقطعاً كانَ أو قائمةً أو منشوراً. */
+data class MediaText(val title: String, val description: String)
+
+/**
+ * ما يُؤخَذُ من المقطعِ غيرَ صوتِه وصورتِه. واسمُ الثابتِ يُحفَظُ في `choice` من السجلّ،
+ * ومدخلُه فيه ملفٌّ (`isFile`) لأنّه يُحفَظُ في `Download/GMD` مثلَه.
+ */
+enum class Extra {
+    SUBS, COVER, COMPLETE;
+    companion object { fun of(choice: String): Extra? = entries.firstOrNull { it.name == choice } }
+}
 
 /**
  * غلافٌ حول yt-dlp. لا نبني هنا نصَّ أمرٍ ولا نمرّر شيئاً عبر صدفة: كلُّ قيمةٍ من
@@ -183,9 +199,9 @@ object Downloader {
 
     /**
      * نوعُ المهمّة: أقسامٌ مستقلّةٌ في الواجهةِ تعملُ معاً. و[FILE] رابطٌ مباشرٌ يُنزَّلُ
-     * كما هو بلا yt-dlp ويُحفَظُ في `Download/GMD`.
+     * كما هو بلا yt-dlp ويُحفَظُ في `Download/GMD`. و[EXTRA] ترجماتٌ أو غلافٌ أو الكلُّ معاً.
      */
-    enum class Kind { VIDEO, AUDIO, FILE }
+    enum class Kind { VIDEO, AUDIO, FILE, EXTRA }
 
     val Job.kind: Kind get() = if (this is Job.Audio) Kind.AUDIO else Kind.VIDEO
 
@@ -220,9 +236,35 @@ object Downloader {
             ITEM.find(line)?.destructured?.let { (i, n) -> i.toInt() to n.toInt() }
     }
 
+    // ── تبديلُ yt-dlp من تحتِ من يعملُ به ─────────────────────────────────────
+    /** من يعملُ الآنَ بـyt-dlp. التحديثُ يمحو المجلَّدَ ويكتبُه، فلا يجري وأحدٌ فيه. */
+    private val users = java.util.concurrent.atomic.AtomicInteger(0)
+    /** يُمسِكُه التحديثُ حتّى يتمّ، فمن طلبَ العملَ أثناءَه انتظرَ ثوانيَ ولم يسقط. */
+    private val toolGate = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun <T> usingTool(block: suspend () -> T): T {
+        toolGate.withLock { users.incrementAndGet() }
+        try { return block() } finally { users.decrementAndGet() }
+    }
+
+    /** العنوانُ والوصفُ بلا تنزيل. والقائمةُ بعنوانِها ووصفِها هي لا بأوّلِ مقطعٍ فيها. */
+    suspend fun fetchText(url: String): Result<MediaText> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = YoutubeDLRequest(sanitize(url)).apply {
+                addOption("--dump-single-json")
+                addOption("--flat-playlist")
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+            }
+            val o = JSONObject(usingTool { YoutubeDL.getInstance().execute(request).out })
+            fun text(key: String) = if (o.isNull(key)) "" else o.optString(key)
+            MediaText(text("title"), text("description"))
+        }
+    }
+
     suspend fun fetchInfo(url: String): Result<MediaInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val info = YoutubeDL.getInstance().getInfo(sanitize(url))
+            val info = usingTool { YoutubeDL.getInstance().getInfo(sanitize(url)) }
             MediaInfo(
                 title = info.title ?: "—",
                 uploader = info.uploader ?: "—",
@@ -231,6 +273,7 @@ object Downloader {
                 ext = info.ext ?: "—",
                 views = info.viewCount?.toString() ?: "—",
                 thumbnail = info.thumbnail,
+                description = info.description.orEmpty(),
             )
         }
     }
@@ -248,7 +291,7 @@ object Downloader {
                 addOption("--dump-single-json")
                 addOption("--no-warnings")
             }
-            val out = YoutubeDL.getInstance().execute(request).out
+            val out = usingTool { YoutubeDL.getInstance().execute(request).out }
             val root = JSONObject(out)
             val entriesJson = root.optJSONArray("entries")
             val isPlaylist = root.optString("_type") == "playlist" ||
@@ -302,7 +345,7 @@ object Downloader {
             stopIfCancelled(processId)
             return r
         }
-        runCatching {
+        runCatching { usingTool {
             try {
                 val out = stagingDir(context, processId)
                 out.listFiles()?.forEach { it.delete() }   // بقايا محاولةٍ سابقة
@@ -325,7 +368,7 @@ object Downloader {
                 // وما سُلِّمَ أثناءَ العملِ نجاحٌ وإن خلت القائمةُ الأخيرة: قائمةٌ سقطَ
                 // آخرُ عناصرِها كانت تُعَدُّ فاشلةً كلَّها وقد حُفِظَ ما قبلَه في المعرض
                 if (first.isNotEmpty() || failure.delivered > 0) {
-                    return@runCatching (if (section != null)
+                    return@usingTool (if (section != null)
                         listOf(trim(context, first.first(), section, processId))
                     else first).map(::finish)
                 }
@@ -343,8 +386,95 @@ object Downloader {
             } finally {
                 release(processId)
             }
-        }
+        } }
     }
+
+    /**
+     * ترجماتٌ أو غلافٌ أو الكلُّ معاً، ملفّاتٍ في مجلَّدِ العمل.
+     *
+     * واللغاتُ العربيّةُ والإنجليزيّةُ ولغةُ المقطعِ وحدَها: يوتيوب يعرضُ ترجمةً آليّةً بأكثرَ من
+     * مئةِ لغةٍ ويردُّ من طلبَها كلَّها بـ429. و`--ignore-errors` كي لا يُضيعَ ملفُّ ترجمةٍ
+     * متعذِّرٌ الفيديو الذي نزل.
+     */
+    suspend fun runExtra(
+        context: Context, url: String, extra: Extra, processId: String, connections: Int,
+        onProgress: (percent: Float, etaSeconds: Long, line: String) -> Unit,
+        onConvert: (Float) -> Unit,
+    ): Result<List<File>> = withContext(Dispatchers.IO) {
+        runCatching { usingTool {
+            try {
+                val out = stagingDir(context, processId)
+                out.listFiles()?.forEach { it.delete() }
+                stagings[processId] = out
+                val request = YoutubeDLRequest(sanitize(url)).apply {
+                    addOption("--no-mtime")
+                    addOption("--no-playlist")
+                    addOption("--ignore-errors")
+                    addOption("-o", "${out.absolutePath}/%(title).80s.%(ext)s")
+                    if (extra != Extra.COMPLETE) addOption("--skip-download")
+                    if (extra != Extra.COVER) {
+                        addOption("--write-subs")
+                        addOption("--write-auto-subs")
+                        addOption("--sub-langs", SUB_LANGS)
+                        addOption("--convert-subs", "srt")
+                    }
+                    if (extra != Extra.SUBS) addOption("--write-thumbnail")
+                    if (extra == Extra.COMPLETE) {
+                        addOption("--write-description")
+                        addOption("-f", "$UNIVERSAL/${Quality.P1080.selector}")
+                        addOption("-S", "${Quality.P1080.sort},${VideoFormat.MP4.sortKey}")
+                        addOption("--merge-output-format", "mp4")
+                        if (connections > 1) addOption("--concurrent-fragments", connections)
+                    }
+                }
+                var failure: String? = null
+                try {
+                    val r = YoutubeDL.getInstance().execute(request, processId) { p, eta, line -> onProgress(p, eta, line) }
+                    if (r.exitCode != 0) failure = r.err.lines().lastOrNull { it.startsWith("ERROR:") }
+                } catch (e: Throwable) {
+                    failure = e.message ?: e::class.java.name
+                }
+                stopIfCancelled(processId)
+                val files = out.listFiles()
+                    ?.filter { it.isFile && it.length() > 0 && !WORKING.containsMatchIn(it.name) }.orEmpty()
+                val isVideo = { f: File -> !IMAGE.containsMatchIn(f.name) && !SIDE.containsMatchIn(f.name) }
+                // بلا الفيديو ليست «شاملة»: يُبلَّغُ سببُ سقوطِه ولا يُسلَّمُ غلافُه نجاحاً
+                if (files.isEmpty() || (extra == Extra.COMPLETE && files.none(isVideo)))
+                    error(failure ?: if (extra == Extra.SUBS) NO_SUBTITLES else "no output file was produced")
+                files.map { f ->
+                    when {
+                        IMAGE.containsMatchIn(f.name) -> asJpeg(f)
+                        // `.description` لا يفتحُه تطبيقٌ في الهاتف
+                        f.extension == "description" -> File(f.parentFile, f.nameWithoutExtension + ".txt")
+                            .takeIf { f.renameTo(it) } ?: f
+                        isVideo(f) -> universal(context, f, processId, onConvert).also { stopIfCancelled(processId) }
+                        else -> f
+                    }
+                }.sortedByDescending { it.length() }
+            } finally {
+                release(processId)
+            }
+        } }
+    }
+
+    /** أغلفةُ يوتيوب WebP، وكثيرٌ من التطبيقاتِ لا يقبلُها. ومن تعذّرَ تحويلُه بقيَ كما هو. */
+    private fun asJpeg(f: File): File {
+        if (!f.extension.equals("webp", ignoreCase = true)) return f
+        return runCatching {
+            val bitmap = android.graphics.BitmapFactory.decodeFile(f.path) ?: return f
+            val jpg = File(f.parentFile, f.nameWithoutExtension + ".jpg")
+            jpg.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+            bitmap.recycle()
+            f.delete()
+            jpg
+        }.getOrDefault(f)
+    }
+
+    private const val SUB_LANGS = "ar([_-][A-Z]+)?,en([_-][A-Z]+)?,.*-orig"
+    private val SIDE = Regex("""\.(srt|vtt|ass|ttml|srv\d|json3?|lrc|description|txt)$""", RegexOption.IGNORE_CASE)
+
+    /** علامةٌ ثابتةٌ تقرؤها الواجهةُ فتعرضُ نصَّها المترجَم. */
+    const val NO_SUBTITLES = "no subtitles were found"
 
     /**
      * يجعلُ الملفَّ صالحاً لكلِّ جهازٍ إن خالف. و[early] لما يُحفَظُ من قائمةٍ وبقيّتُها تنزل:
@@ -600,12 +730,33 @@ object Downloader {
     }
 
     /** يُحدِّث ثنائيّ yt-dlp نفسه — الجزء الذي يحتاج تحديثاً أسبوعيّاً. */
-    suspend fun updateYtDlp(context: Context): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun updateYtDlp(context: Context): Result<ToolUpdate> = withContext(Dispatchers.IO) {
         runCatching {
-            YoutubeDL.getInstance()
-                .updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
-                ?.name ?: "UNCHANGED"
+            toolGate.withLock {
+                if (users.get() > 0) return@withLock ToolUpdate.BUSY
+                when (YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)) {
+                    YoutubeDL.UpdateStatus.DONE -> ToolUpdate.UPDATED
+                    else -> ToolUpdate.CURRENT
+                }
+            }
         }
+    }
+
+    /** [BUSY] تنزيلٌ يعملُ بالنسخةِ الحاليّة، فيُعادُ في المرّةِ التالية. */
+    enum class ToolUpdate { UPDATED, CURRENT, BUSY }
+
+    /**
+     * التحديثُ الذي لا يطلبُه أحد: عندَ كلِّ فتحٍ وفي الفحصِ الدوريّ. ولا يُسألُ أكثرَ من مرّةٍ كلَّ
+     * عشرِ دقائق، فواجهةُ GitHub تعدُّ الطلبات.
+     */
+    suspend fun autoUpdateYtDlp(context: Context): ToolUpdate? {
+        val settings = com.gnutux.gmd.data.Settings(context)
+        if (!settings.autoTools.first()) return null
+        if (System.currentTimeMillis() - settings.lastToolUpdate.first() <
+            com.gnutux.gmd.data.Settings.OPEN_INTERVAL_MS) return null
+        val r = updateYtDlp(context).getOrNull() ?: return null
+        if (r != ToolUpdate.BUSY) settings.markToolUpdated()
+        return r
     }
 
     suspend fun version(context: Context): String? = withContext(Dispatchers.IO) {

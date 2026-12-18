@@ -1,0 +1,1 @@
+Extra options: title and description with a copy button, subtitles, cover and the complete package. A light theme, language switch at the top, removing several tasks with a long press, periodic update checks, and yt-dlp updated in the background.

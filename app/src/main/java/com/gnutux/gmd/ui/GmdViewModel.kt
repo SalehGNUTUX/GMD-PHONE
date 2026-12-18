@@ -12,6 +12,8 @@ import com.gnutux.gmd.history.HistoryEntry
 import com.gnutux.gmd.history.HistoryStore
 import com.gnutux.gmd.history.Outcome
 import com.gnutux.gmd.download.Downloader
+import com.gnutux.gmd.download.Extra
+import com.gnutux.gmd.download.MediaText
 import com.gnutux.gmd.download.MediaInfo
 import com.gnutux.gmd.download.PlaylistInfo
 import com.gnutux.gmd.download.Quality
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
@@ -40,6 +43,8 @@ sealed interface ToolPhase {
     data object Idle : ToolPhase
     data object Working : ToolPhase
     data object UpToDate : ToolPhase
+    /** تنزيلٌ يعملُ به الآن. */
+    data object Busy : ToolPhase
     data class Updated(val version: String) : ToolPhase
     data class Failed(val message: String) : ToolPhase
 }
@@ -288,6 +293,32 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
      */
     val fileUrl = kotlinx.coroutines.flow.MutableStateFlow("")
 
+    /** رابطُ «خيارات إضافيّة» وما اختيرَ فيها: `TEXT` أو `LIST` أو اسمُ [Extra]. */
+    val extraUrl = MutableStateFlow("")
+    val extraChoice = MutableStateFlow("TEXT")
+
+    private val _text = MutableStateFlow<Result<MediaText>?>(null)
+    val text: StateFlow<Result<MediaText>?> = _text
+    private val _textLoading = MutableStateFlow(false)
+    val textLoading: StateFlow<Boolean> = _textLoading
+    private var textJob: Job? = null
+
+    fun setExtraUrl(value: String) {
+        extraUrl.value = value
+        // جوابُ رابطٍ سابقٍ لا يبقى تحتَ رابطٍ جديد
+        textJob?.cancel(); _text.value = null; _textLoading.value = false
+    }
+
+    fun fetchText() {
+        textJob?.cancel()
+        textJob = viewModelScope.launch {
+            _text.value = null; _textLoading.value = true
+            val r = Downloader.fetchText(extraUrl.value)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            _text.value = r; _textLoading.value = false
+        }
+    }
+
     /**
      * محاولةٌ ناجحةٌ سابقةٌ لهذا الرابطِ المباشرِ بعينِه. والمطابقةُ على النصِّ بعدَ
      * القصّ لا على مفتاحٍ مطبَّع: معاملاتُ الرابطِ المباشرِ قد تكونُ هي الملفّ.
@@ -336,6 +367,10 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
             when (kind) {
                 // قسمُ الملفّاتِ حقلٌ واحدٌ لا جودةَ فيه ولا قائمة
                 Downloader.Kind.FILE -> fileUrl.value = info.url
+                Downloader.Kind.EXTRA -> {
+                    extraUrl.value = info.url
+                    Extra.of(info.choice)?.let { extraChoice.value = it.name }
+                }
                 else -> section(kind == Downloader.Kind.AUDIO).restore(info)
             }
         }
@@ -445,6 +480,8 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
     val allowPrerelease = settings.allowPrerelease
     val squareCards = settings.squareCards
     val connections = settings.connections
+    val autoTools = settings.autoTools
+    fun setAutoTools(value: Boolean) = viewModelScope.launch { settings.setAutoTools(value) }
     fun setConnections(value: Int) = viewModelScope.launch { settings.setConnections(value) }
 
     fun loadYtDlpVersion() {
@@ -468,10 +505,11 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
             _ytdlpVersion.value = Downloader.version(getApplication())
             _ytdlpPhase.value = result.fold(
                 onSuccess = { status ->
-                    // المكتبة تُعيد UNCHANGED إن كان المثبَّت هو الأحدث أصلاً،
-                    // وهي حالةٌ ناجحةٌ لا فاشلة، والفرق بينهما يهمّ المستخدم.
-                    if (status.equals("UNCHANGED", ignoreCase = true)) ToolPhase.UpToDate
-                    else ToolPhase.Updated(_ytdlpVersion.value.orEmpty())
+                    when (status) {
+                        Downloader.ToolUpdate.UPDATED -> ToolPhase.Updated(_ytdlpVersion.value.orEmpty())
+                        Downloader.ToolUpdate.CURRENT -> ToolPhase.UpToDate
+                        Downloader.ToolUpdate.BUSY -> ToolPhase.Busy
+                    }
                 },
                 onFailure = { ToolPhase.Failed(it.message ?: it::class.java.simpleName) },
             )
@@ -486,16 +524,38 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
     fun setAllowPrerelease(value: Boolean) = viewModelScope.launch { settings.setAllowPrerelease(value) }
     fun setSquareCards(value: Boolean) = viewModelScope.launch { settings.setSquareCards(value) }
 
-    /** فحصٌ صامتٌ عند الإقلاع، لا يزعج المستخدم إن لم يكن هناك جديد. */
-    fun checkForUpdatesOnLaunch() {
+    /** رسالةُ الإصدارِ الجديدِ معروضةٌ الآن. */
+    private val _askUpdate = MutableStateFlow(false)
+    val askUpdate: StateFlow<Boolean> = _askUpdate
+
+    fun showUpdate() { _askUpdate.value = true }
+
+    /** «لاحقاً»: تسكتُ الرسالةُ عن هذه النسخةِ يوماً، ويبقى الشريطُ في أعلى الشاشة. */
+    fun postponeUpdate() {
+        _askUpdate.value = false
+        (_update.value as? UpdatePhase.Available)?.let { viewModelScope.launch { settings.postponeUpdate(it.info.version) } }
+    }
+
+    /**
+     * عندَ كلِّ فتحٍ وكلَّ ستِّ ساعاتٍ والتطبيقُ مفتوح: تحديثُ yt-dlp بصمت، وفحصُ إصدارٍ جديد
+     * تظهرُ رسالتُه إن وُجِد.
+     */
+    suspend fun onOpen() {
         viewModelScope.launch {
-            if (!settings.autoCheckUpdates.first()) return@launch
-            val last = settings.lastUpdateCheck.first()
-            if (System.currentTimeMillis() - last < Settings.CHECK_INTERVAL_MS) return@launch
-            val result = Updater.check(getApplication(), settings.allowPrerelease.first())
-            settings.markUpdateChecked()
-            if (result.ok && result.updateAvailable) _update.value = UpdatePhase.Available(result)
+            if (GmdApp.instance.tools.first { it !is ToolsState.Preparing } !is ToolsState.Ready) return@launch
+            if (Downloader.autoUpdateYtDlp(getApplication()) == Downloader.ToolUpdate.UPDATED) loadYtDlpVersion()
         }
+        if (!settings.autoCheckUpdates.first()) return
+        if (System.currentTimeMillis() - settings.lastUpdateCheck.first() < Settings.OPEN_INTERVAL_MS) return
+        val idle = { _update.value is UpdatePhase.Idle || _update.value is UpdatePhase.UpToDate || _update.value is UpdatePhase.Available }
+        if (!idle()) return
+        val result = Updater.check(getApplication(), settings.allowPrerelease.first())
+        if (!result.ok) return   // بلا شبكة: يُعادُ في الفتحِ التالي
+        settings.markUpdateChecked()
+        if (!result.updateAvailable || !idle()) return
+        _update.value = UpdatePhase.Available(result)
+        val (version, at) = settings.updateLater.first()
+        if (version != result.version || System.currentTimeMillis() - at > Settings.LATER_MS) _askUpdate.value = true
     }
 
     fun checkForUpdates() {
@@ -527,6 +587,7 @@ class GmdViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelUpdateDownload() {
         UpdateService.stop(getApplication())
         _update.value = UpdatePhase.Idle
+        _askUpdate.value = false
     }
     fun dismissUpdate() { _update.value = UpdatePhase.Idle }
 }

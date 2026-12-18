@@ -40,6 +40,15 @@ import com.gnutux.gmd.download.Downloader
 import com.gnutux.gmd.download.Quality
 import com.gnutux.gmd.download.VideoFormat
 import com.gnutux.gmd.download.Progress
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.gnutux.gmd.data.LocalePrefs
+import com.gnutux.gmd.data.Settings
+import com.gnutux.gmd.data.ThemeMode
+import com.gnutux.gmd.data.ThemePrefs
+import com.gnutux.gmd.download.Extra
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.gnutux.gmd.history.HistoryEntry
 import com.gnutux.gmd.media.MediaEntry
@@ -48,7 +57,7 @@ import com.gnutux.gmd.media.TrimService
 import com.gnutux.gmd.player.PlayerService
 import com.gnutux.gmd.player.Track
 
-enum class Screen { Menu, Tasks, Video, Audio, Files, Trim, Shrink, Gallery, Player, History, Info, Settings }
+enum class Screen { Menu, Tasks, Video, Audio, Extras, Files, Trim, Shrink, Gallery, Player, History, Info, Settings }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,7 +86,15 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { vm.checkForUpdatesOnLaunch() }
+    // عندَ كلِّ فتح — ولو كانَ التطبيقُ في الذاكرة — ثمّ دوريّاً ما دامَ ظاهراً
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { vm.onOpen(); delay(Settings.CHECK_INTERVAL_MS) }
+        }
+    }
+    val askUpdate by vm.askUpdate.collectAsStateWithLifecycle()
+    if (askUpdate) UpdateDialog(vm, update)
 
     // ما كانَ يعملُ حينَ أُغلِقَ التطبيقُ يعودُ إلى شاشتِه: الخدمةُ تبقى حيّةً
     // بإشعارِها بينما تُهدَمُ الشاشةُ ونموذجُها، فكانَ المستخدمُ يعودُ إلى حقلٍ
@@ -111,14 +128,18 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
     // الرابطُ الحقلَ ليُضافَ إلى الطابور، والجاري لا يُمَسّ
     val retry: (HistoryEntry) -> Unit = { entry ->
         val kind = when {
-            entry.isFile -> Downloader.Kind.FILE
+            entry.isFile -> if (Extra.of(entry.choice) != null) Downloader.Kind.EXTRA else Downloader.Kind.FILE
             entry.isAudio -> Downloader.Kind.AUDIO
             else -> Downloader.Kind.VIDEO
         }
         if (entry.active) screen = Screen.Tasks
         else {
             if (progress[kind] !is Progress.Running) DownloadService.reset(kind)
-            if (entry.isFile) {
+            if (kind == Downloader.Kind.EXTRA) {
+                vm.setExtraUrl(entry.url)
+                vm.extraChoice.value = entry.choice
+                screen = Screen.Extras
+            } else if (entry.isFile) {
                 vm.fileUrl.value = entry.url
                 screen = Screen.Files
             } else {
@@ -161,6 +182,7 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                             Screen.Menu -> stringResource(R.string.app_title)
                             Screen.Video -> stringResource(R.string.video_title)
                             Screen.Audio -> stringResource(R.string.audio_title)
+                            Screen.Extras -> stringResource(R.string.menu_extra)
                             Screen.Files -> stringResource(R.string.files_title)
                             Screen.Trim -> stringResource(R.string.trim_title)
                             Screen.Shrink -> stringResource(R.string.shrink_title)
@@ -181,6 +203,7 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                         }
                     }
                 },
+                actions = { TopActions() },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
@@ -214,8 +237,8 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                                 stringResource(R.string.update_banner, info.version),
                                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                             )
-                            TextButton(onClick = { screen = Screen.Settings }) {
-                                Text(stringResource(R.string.update_title))
+                            TextButton(onClick = vm::showUpdate) {
+                                Text(stringResource(R.string.update_now))
                             }
                         }
                     }
@@ -240,6 +263,13 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
                     vm, progress[Downloader.Kind.AUDIO] ?: Progress.Idle,
                     isAudio = true, enabled = tools is ToolsState.Ready,
                     onOpenGallery = { screen = Screen.Gallery },
+                )
+                Screen.Extras -> ExtrasScreen(
+                    vm, progress[Downloader.Kind.EXTRA] ?: Progress.Idle, enabled = tools is ToolsState.Ready,
+                    onList = { url, audio ->
+                        vm.section(audio).setUrl(url)
+                        screen = if (audio) Screen.Audio else Screen.Video
+                    },
                 )
                 // لا يُشترَطُ جاهزيّةُ الأدوات: الرابطُ المباشرُ لا يمرُّ بـyt-dlp
                 Screen.Files -> FilesScreen(vm, progress[Downloader.Kind.FILE] ?: Progress.Idle)
@@ -283,6 +313,37 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+/** اللغةُ والسمةُ بنقرةٍ من أيِّ شاشة. */
+@Composable
+private fun TopActions() {
+    val context = LocalContext.current
+    val mode by ThemePrefs.mode(context).collectAsStateWithLifecycle()
+    val label = stringResource(themeLabel(mode))
+    IconButton(onClick = {
+        ThemePrefs.set(context, ThemeMode.entries[(mode.ordinal + 1) % ThemeMode.entries.size])
+    }) {
+        Icon(
+            when (mode) {
+                ThemeMode.SYSTEM -> Icons.Filled.BrightnessAuto
+                ThemeMode.LIGHT -> Icons.Filled.LightMode
+                ThemeMode.DARK -> Icons.Filled.DarkMode
+            }, "${stringResource(R.string.theme_title)}: $label",
+        )
+    }
+    // الزرُّ يعرضُ اللغةَ التي ينقلُ إليها
+    val arabic = context.resources.configuration.locales[0].language == "ar"
+    TextButton(onClick = {
+        LocalePrefs.set(context, if (arabic) "en" else "ar")
+        (context as? Activity)?.recreate()
+    }) { Text(if (arabic) "EN" else "ع", style = MaterialTheme.typography.titleMedium) }
+}
+
+internal fun themeLabel(mode: ThemeMode) = when (mode) {
+    ThemeMode.SYSTEM -> R.string.theme_system
+    ThemeMode.LIGHT -> R.string.theme_light
+    ThemeMode.DARK -> R.string.theme_dark
 }
 
 @Composable
@@ -372,6 +433,8 @@ private fun MenuScreen(
                 Color(0xFFDC2626)),
             Item(Screen.Audio, Icons.Filled.MusicNote, R.string.menu_audio, R.string.desc_audio,
                 Color(0xFFEA580C)),
+            Item(Screen.Extras, Icons.Filled.Bolt, R.string.menu_extra, R.string.desc_extra,
+                Color(0xFFD97706)),
         )),
         Group(R.string.menu_group_library, listOf(
             Item(Screen.Gallery, Icons.Filled.VideoLibrary, R.string.menu_gallery, R.string.desc_gallery,

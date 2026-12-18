@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -36,6 +37,19 @@ class Settings(private val context: Context) {
     /** آخرُ مرّةٍ حُدِّثَ فيها yt-dlp من تلقائِه. */
     val lastToolUpdate: Flow<Long> = context.dataStore.data.map { it[LAST_TOOL] ?: 0L }
 
+    /** تحديثُ yt-dlp في الخلفيّةِ بلا سؤال. */
+    val autoTools: Flow<Boolean> = context.dataStore.data.map { it[AUTO_TOOLS] ?: true }
+    suspend fun setAutoTools(value: Boolean) = context.dataStore.edit { it[AUTO_TOOLS] = value }.let { }
+
+    /** النسخةُ التي قيلَ لها «لاحقاً» ومتى. */
+    val updateLater: Flow<Pair<String, Long>> = context.dataStore.data.map { (it[LATER] ?: "") to (it[LATER_AT] ?: 0L) }
+    suspend fun postponeUpdate(version: String) =
+        context.dataStore.edit { it[LATER] = version; it[LATER_AT] = System.currentTimeMillis() }.let { }
+
+    /** آخرُ نسخةٍ أُشعِرَ بها من الخلفيّة، فلا يتكرّرُ الإشعارُ نفسُه كلَّ نصفِ يوم. */
+    val notifiedUpdate: Flow<String> = context.dataStore.data.map { it[NOTIFIED] ?: "" }
+    suspend fun markUpdateNotified(version: String) = context.dataStore.edit { it[NOTIFIED] = version }.let { }
+
     suspend fun markToolUpdated() =
         context.dataStore.edit { it[LAST_TOOL] = System.currentTimeMillis() }.let { }
 
@@ -61,7 +75,16 @@ class Settings(private val context: Context) {
         const val DEFAULT_CONNECTIONS = 8
         val CONNECTION_CHOICES = listOf(1, 4, 8, 16)
 
-        /** فاصل الفحص التلقائيّ: ستّ ساعات، حتّى لا يُستنفَد حدّ طلبات GitHub. */
+        private val AUTO_TOOLS = booleanPreferencesKey("auto_tools")
+        private val LATER = stringPreferencesKey("update_later")
+        private val LATER_AT = longPreferencesKey("update_later_at")
+        private val NOTIFIED = stringPreferencesKey("update_notified")
+
+        /** الفحصُ والتطبيقُ مفتوح: كلَّ ستِّ ساعات. */
         const val CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
+        /** وعندَ كلِّ فتح، ولا يُكرَّرُ قبلَ عشرِ دقائقَ حتّى لا يُستنفَدَ حدُّ طلباتِ GitHub. */
+        const val OPEN_INTERVAL_MS = 10L * 60 * 1000
+        /** سكوتُ رسالةِ التحديثِ بعدَ «لاحقاً». */
+        const val LATER_MS = 24L * 60 * 60 * 1000
     }
 }

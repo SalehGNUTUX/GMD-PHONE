@@ -38,6 +38,8 @@ import com.gnutux.gmd.R
 import com.gnutux.gmd.download.AudioFormat
 import com.gnutux.gmd.download.DownloadService
 import com.gnutux.gmd.data.LocalePrefs
+import com.gnutux.gmd.data.ThemeMode
+import com.gnutux.gmd.data.ThemePrefs
 import com.gnutux.gmd.data.Share
 import com.gnutux.gmd.download.Downloader
 import com.gnutux.gmd.download.Downloader.Kind
@@ -832,9 +834,9 @@ fun InfoScreen(vm: GmdViewModel, enabled: Boolean) {
                 style = MaterialTheme.typography.bodySmall)
         }
         info?.let { i ->
+            MediaTextCard(i.title.takeIf { it != "—" }.orEmpty(), i.description)
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    InfoRow(stringResource(R.string.info_media_title), i.title)
                     InfoRow(stringResource(R.string.info_uploader), i.uploader)
                     InfoRow(stringResource(R.string.info_duration), i.duration)
                     InfoRow(stringResource(R.string.info_resolution), i.resolution)
@@ -869,6 +871,15 @@ fun SettingsScreen(vm: GmdViewModel) {
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         LanguageSection()
+
+        val mode by ThemePrefs.mode(context).collectAsStateWithLifecycle()
+        Text(stringResource(R.string.theme_title), style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ThemeMode.entries.forEach { m ->
+                FilterChip(selected = mode == m, onClick = { ThemePrefs.set(context, m) },
+                    label = { Text(stringResource(themeLabel(m))) })
+            }
+        }
 
         HorizontalDivider()
 
@@ -926,6 +937,9 @@ fun SettingsScreen(vm: GmdViewModel) {
                 is ToolPhase.UpToDate -> Text(stringResource(R.string.ytdlp_up_to_date),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
+                is ToolPhase.Busy -> Text(stringResource(R.string.ytdlp_busy),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 is ToolPhase.Updated -> Text(stringResource(R.string.ytdlp_updated_to, t.version),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
@@ -935,6 +949,9 @@ fun SettingsScreen(vm: GmdViewModel) {
                 ToolPhase.Idle -> Unit
             }
         }
+        val autoTools by vm.autoTools.collectAsStateWithLifecycle(initialValue = true)
+        SwitchRow(stringResource(R.string.ytdlp_auto), stringResource(R.string.ytdlp_auto_desc),
+            autoTools, vm::setAutoTools)
 
         HorizontalDivider()
 
@@ -1032,10 +1049,30 @@ private fun LanguageSection() {
     }
 }
 
+/** رسالةُ الإصدارِ الجديد، ومنها يُنزَّلُ ويُثبَّتُ بلا ذهابٍ إلى الإعدادات. */
 @Composable
-private fun UpdateSection(vm: GmdViewModel, update: UpdatePhase, context: Context) {
+internal fun UpdateDialog(vm: GmdViewModel, update: UpdatePhase) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = vm::postponeUpdate,
+        icon = { Icon(Icons.Filled.SystemUpdateAlt, null) },
+        title = { Text(stringResource(R.string.update_dialog)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) { UpdateSection(vm, update, context, check = false) }
+        },
+        confirmButton = {
+            // والتنزيلُ يُكمِلُ في خدمتِه بعدَ إغلاقِ الرسالة
+            TextButton(onClick = vm::postponeUpdate) {
+                Text(stringResource(if (update is UpdatePhase.Downloading) R.string.update_hide else R.string.update_later))
+            }
+        },
+    )
+}
+
+@Composable
+private fun UpdateSection(vm: GmdViewModel, update: UpdatePhase, context: Context, check: Boolean = true) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(
+        if (check) OutlinedButton(
             onClick = vm::checkForUpdates,
             enabled = update !is UpdatePhase.Checking && update !is UpdatePhase.Downloading,
             modifier = Modifier.fillMaxWidth(),

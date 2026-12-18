@@ -103,7 +103,7 @@ object MediaStoreSaver {
      * المستخدمَ يبحثُ عن ملفٍّ نزّلَه في مجلَّدِ التنزيلات. ومجموعةُ `Downloads` تقبلُ أيَّ
      * نوع، ويُري النظامُ التطبيقَ ما أنشأه فيها بلا إذن.
      */
-    suspend fun saveDownload(context: Context, source: File): Result<Saved> =
+    suspend fun saveDownload(context: Context, source: File, subFolder: String? = null): Result<Saved> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val name = source.name
@@ -111,7 +111,7 @@ object MediaStoreSaver {
                 val mime = MimeTypeMap.getSingleton()
                     .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
                     ?: "application/octet-stream"
-                val relative = "${Environment.DIRECTORY_DOWNLOADS}/GMD"
+                val relative = "${Environment.DIRECTORY_DOWNLOADS}/GMD" + subFolder?.let { "/$it" }.orEmpty()
 
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     return@runCatching saveDownloadLegacy(context, source, mime, relative)
