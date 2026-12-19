@@ -5,8 +5,8 @@ import android.os.Environment
 import com.gnutux.gmd.media.Codec
 import com.gnutux.gmd.media.Trimmer
 import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
-import com.yausername.youtubedl_android.YoutubeDLResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
@@ -348,7 +348,7 @@ object Downloader {
         runCatching { usingTool {
             try {
                 val out = stagingDir(context, processId)
-                out.listFiles()?.forEach { it.delete() }   // بقايا محاولةٍ سابقة
+                out.listFiles()?.forEach { it.deleteRecursively() }   // بقايا محاولةٍ سابقة
                 stagings[processId] = out
                 val failure = Failure()
 
@@ -378,7 +378,7 @@ object Downloader {
                 // اقتصصناها هنا. أبطأُ وأكثرُ بيانات، لكنّه ينجح حيث يفشل الأوّل.
                 if (section == null) error(failure.message ?: "no output file was produced")
 
-                out.listFiles()?.forEach { it.delete() }
+                out.listFiles()?.forEach { it.deleteRecursively() }
                 val whole = attempt(context, job, null, processId, out, failure, onProgress, null, connections)
                     .firstOrNull() ?: error(failure.message ?: "no output file was produced")
                 stopIfCancelled(processId)
@@ -404,7 +404,7 @@ object Downloader {
         runCatching { usingTool {
             try {
                 val out = stagingDir(context, processId)
-                out.listFiles()?.forEach { it.delete() }
+                out.listFiles()?.forEach { it.deleteRecursively() }
                 stagings[processId] = out
                 val request = YoutubeDLRequest(sanitize(url)).apply {
                     addOption("--no-mtime")
@@ -600,6 +600,9 @@ object Downloader {
                 addOption("--playlist-items", job.playlist!!.toArg())
                 // فشلُ عنصرٍ لا يُسقِطُ القائمةَ كلَّها
                 addOption("--ignore-errors")
+                // في مجلَّدٍ تحتَ مجلَّدِ العمل كي لا يُسلَّمَ مع المقاطع
+                File(out, "state").mkdirs()
+                addOption("--download-archive", File(out, "state/done.txt").absolutePath)
             } else {
                 addOption("-o", "${out.absolutePath}/%(title).80s.%(ext)s")
                 addOption("--no-playlist")
@@ -631,7 +634,9 @@ object Downloader {
 
         val items = job.playlist?.items
         return try {
-            val response: YoutubeDLResponse =
+            // المكتبةُ ترمي عندَ كلِّ رمزِ خروجٍ غيرِ صفر، ولو سقطَ عنصرٌ واحدٌ من قائمةٍ
+            // نجحَ باقيها — فكانَ ما اكتملَ بعدَ آخرِ تسليمٍ يُمحى مع مجلَّدِ العمل
+            fun once(): Int = try {
                 YoutubeDL.getInstance().execute(request, processId) { p, eta, line ->
                     onProgress(p, eta, line)
                     // انتقالُ العنصرِ إعلانٌ بأنّ ما قبلَه تمَّ: يُسلَّمُ الآنَ ولا
@@ -641,7 +646,18 @@ object Downloader {
                             sweep(out, delivered, onFileReady)
                         }
                     }
-                }
+                }.exitCode
+            } catch (e: YoutubeDLException) {
+                if (items == null || processId in cancelled) throw e
+                failure.message = e.message
+                1
+            }
+            var code = once()
+            // ما تعذّرَ من القائمةِ يُعادُ مرّةً من تلقائِه، وما اكتملَ يُتخطّى بالأرشيف
+            if (items != null && code != 0 && processId !in cancelled) {
+                if (onFileReady != null) sweep(out, delivered, onFileReady)
+                code = once()
+            }
             val produced = out.listFiles()
                 ?.filter { it.isFile && it.length() > 0 && !WORKING.containsMatchIn(it.name) }
                 ?.filter { !IMAGE.containsMatchIn(it.name) }
@@ -653,11 +669,11 @@ object Downloader {
             // في الخرج، فـ yt-dlp يطبعها على محاولةٍ فاشلةٍ ثمّ ينجح بالتالية.
             // وفي قائمةِ التشغيل يُمرَّر `--ignore-errors` فيخرج برمزٍ غيرِ صفرٍ وقد
             // نجح بعضُها، فما نزل يُحفَظ ولا يُهدَر لأجل ما سقط.
-            if (response.exitCode != 0 && produced.isEmpty() && delivered.isEmpty()) {
-                failure.message = "yt-dlp exited with ${response.exitCode}"
+            if (code != 0 && produced.isEmpty() && delivered.isEmpty()) {
+                failure.message = failure.message ?: "yt-dlp exited with $code"
                 return emptyList()
             }
-            if (produced.isEmpty() && delivered.isEmpty()) failure.message = "no output file was produced"
+            if (produced.isEmpty() && delivered.isEmpty()) failure.message = failure.message ?: "no output file was produced"
             produced
         } catch (e: Throwable) {
             failure.message = e.message ?: e::class.java.name

@@ -34,8 +34,8 @@ android {
         // 24 هو أدنى ما تدعمه مكتبة yt-dlp لأندرويد (تُضمّن بايثون)
         minSdk = 24
         targetSdk = 36
-        versionCode = 24
-        versionName = "26.12.3"
+        versionCode = 25
+        versionName = "26.12.4"
         resourceConfigurations += listOf("ar", "en")
     }
 

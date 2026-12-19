@@ -183,6 +183,9 @@ fun DownloadScreen(
                                 val queue = vm.queueFor(previous)
                                 if (queue.isNotEmpty()) {
                                     PlayerService.play(context, queue, 0)
+                                } else if (!previous.isAudio) {
+                                    com.gnutux.gmd.player.VideoActivity.open(context, listOf(
+                                        com.gnutux.gmd.player.Track(uri, previous.title ?: previous.savedName.orEmpty(), 0L)), 0)
                                 } else {
                                     runCatching {
                                         context.startActivity(

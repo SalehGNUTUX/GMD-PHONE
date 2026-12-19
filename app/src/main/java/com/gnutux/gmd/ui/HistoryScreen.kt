@@ -22,6 +22,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.gnutux.gmd.player.VideoActivity
+import com.gnutux.gmd.player.Track
 import com.gnutux.gmd.R
 import com.gnutux.gmd.history.HistoryEntry
 import com.gnutux.gmd.history.HistoryStore
@@ -152,6 +154,10 @@ fun HistoryScreen(
                             entry.outcome == Outcome.SUCCESS && entry.isAudio &&
                                 (entry.savedUri != null || entry.savedPath != null) ->
                                 onPlay(entry)
+                            entry.outcome == Outcome.SUCCESS && entry.savedUri != null &&
+                                !entry.isPlaylist && !entry.isFile && !entry.isAudio ->
+                                VideoActivity.open(context,
+                                    listOf(Track(entry.savedUri, entry.title ?: entry.savedName.orEmpty(), 0L)), 0)
                             entry.outcome == Outcome.SUCCESS && entry.savedUri != null &&
                                 !entry.isPlaylist -> {
                                 val ok = runCatching {

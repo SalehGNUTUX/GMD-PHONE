@@ -29,6 +29,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gnutux.gmd.player.VideoActivity
+import com.gnutux.gmd.player.Track
 import com.gnutux.gmd.R
 import com.gnutux.gmd.download.AudioFormat
 import com.gnutux.gmd.download.DownloadService
@@ -296,7 +298,9 @@ private fun TaskCard(
                             e.isAudio && !e.isFile -> Action(R.string.play_file) { onPlay(e) }
                             e.isPlaylist -> Action(R.string.menu_gallery, onOpenGallery)
                             uri != null -> Action(if (e.isFile) R.string.files_open else R.string.play_file) {
-                                openUri(context, uri, mime)
+                                if (e.isFile) openUri(context, uri, mime)
+                                else VideoActivity.open(context,
+                                    listOf(Track(uri.toString(), e.title ?: e.savedName.orEmpty(), 0L)), 0)
                             }
                         }
                         if (uri != null && !e.isPlaylist) Action(R.string.files_share) { shareFile(context, uri, mime) }

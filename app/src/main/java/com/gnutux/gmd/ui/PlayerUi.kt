@@ -387,7 +387,10 @@ fun PlayerScreen(state: PlayerState, onOpenGallery: () -> Unit = {}) {
             ) {
                 Icon(prevIcon, stringResource(R.string.player_previous), Modifier.size(34.dp))
             }
-            Spacer(Modifier.width(18.dp))
+            IconButton(onClick = { PlayerService.seek(context, (state.positionMs - 10_000L).coerceAtLeast(0L)) }) {
+                Icon(Icons.Filled.Replay10, stringResource(R.string.player_back10), Modifier.size(28.dp))
+            }
+            Spacer(Modifier.width(8.dp))
             FilledIconButton(
                 onClick = { PlayerService.toggle(context) },
                 modifier = Modifier.size(66.dp),
@@ -399,7 +402,13 @@ fun PlayerScreen(state: PlayerState, onOpenGallery: () -> Unit = {}) {
                     Modifier.size(34.dp),
                 )
             }
-            Spacer(Modifier.width(18.dp))
+            Spacer(Modifier.width(8.dp))
+            IconButton(onClick = {
+                val to = state.positionMs + 10_000L
+                PlayerService.seek(context, if (state.durationMs > 0) to.coerceAtMost(state.durationMs) else to)
+            }) {
+                Icon(Icons.Filled.Forward10, stringResource(R.string.player_forward10), Modifier.size(28.dp))
+            }
             IconButton(onClick = { PlayerService.next(context) }, enabled = state.hasNext) {
                 Icon(nextIcon, stringResource(R.string.player_next), Modifier.size(34.dp))
             }

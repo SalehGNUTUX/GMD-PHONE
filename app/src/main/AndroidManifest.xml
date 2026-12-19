@@ -79,6 +79,13 @@
             </intent-filter>
         </activity>
 
+        <!-- مشغّل الفيديو: يملأ الشاشة ويدور بدوران المقطع -->
+        <activity
+            android:name=".player.VideoActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/Theme.GMD" />
+
         <service
             android:name=".download.DownloadService"
             android:exported="false"

@@ -1,0 +1,1 @@
+Built-in video player: 10-second skip, next and previous in a playlist, and resume where you stopped. Playlist items that fail are retried once automatically.

@@ -206,12 +206,6 @@ object MediaLibrary {
             }
         }
 
-    /** يفتحُ المقطعَ في مشغّلِ النظام. */
-    fun viewIntent(entry: MediaEntry): Intent =
-        Intent(Intent.ACTION_VIEW)
-            .setDataAndType(entry.uri, entry.mime)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-
     /** مشاركةُ مقطعٍ أو عدّةِ مقاطعَ في ورقةِ مشاركةٍ واحدة. */
     fun shareIntent(entries: List<MediaEntry>): Intent {
         val type = when {

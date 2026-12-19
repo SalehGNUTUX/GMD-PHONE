@@ -38,6 +38,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.gnutux.gmd.player.VideoActivity
+import com.gnutux.gmd.player.Track
 import com.gnutux.gmd.R
 import com.gnutux.gmd.media.DeleteOutcome
 import com.gnutux.gmd.media.MediaEntry
@@ -102,7 +104,6 @@ fun GalleryScreen(
     var deletingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
 
     val deletedLabel = stringResource(R.string.gallery_deleted)
-    val noAppLabel = stringResource(R.string.gallery_no_player)
 
     suspend fun reload() { items = MediaLibrary.list(context) }
 
@@ -394,10 +395,10 @@ fun GalleryScreen(
                                 val queue = list.filter { it.isAudio }
                                 onPlay(queue, queue.indexOf(entry).coerceAtLeast(0))
                             } else {
-                                val ok = runCatching {
-                                    context.startActivity(MediaLibrary.viewIntent(entry)); true
-                                }.getOrDefault(false)
-                                if (!ok) Toast.makeText(context, noAppLabel, Toast.LENGTH_SHORT).show()
+                                val queue = list.filter { !it.isAudio }
+                                VideoActivity.open(context,
+                                    queue.map { Track(it.uri.toString(), it.name.substringBeforeLast('.'), it.durationMs) },
+                                    queue.indexOf(entry))
                             }
                         },
                         onLongClick = { selected = if (isSelected) selected - key else selected + key },
