@@ -8,7 +8,8 @@ jobs:
   ui:
     strategy:
       fail-fast: false
-      matrix: { part: [player, playlist, sound, tasks, shots] }
+      # فرعُ test-en-* للقطاتِ الإنجليزيّةِ وحدَها
+      matrix: { part: "${{ fromJSON(startsWith(github.ref_name, 'test-en') && '[\"shots\"]' || '[\"player\",\"playlist\",\"sound\",\"tasks\",\"shots\"]') }}" }
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -20,6 +21,7 @@ jobs:
       - run: ./gradlew assembleDebug --no-daemon --console=plain
       - name: KVM ومقطعان
         run: |
+          ${{ startsWith(github.ref_name, 'test-en') }} && python3 .github/ui-test/en.py .github/ui-test/{shots.py,media.py,feed.py,data.py}
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           sudo apt-get update -q && sudo apt-get install -yq ffmpeg python3-pil python3-numpy
@@ -28,7 +30,7 @@ jobs:
           ffmpeg -v error -f lavfi -i sine=frequency=300:duration=200 clips/song.mp3
           [ ${{ matrix.part }} = shots ] && /usr/bin/python3 .github/ui-test/media.py demo
           mkdir -p feed; for i in 1 2 3; do ffmpeg -v error -f lavfi -i testsrc=duration=5:size=320x240:rate=10 -f lavfi -i sine=frequency=${i}00:duration=5 -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart feed/v$i.mp4; done
-          if [ ${{ matrix.part }} = shots ]; then cp "demo/video/غروب على جبال الأطلس.mp4" feed/atlas.mp4; for f in gnu-manifesto.pdf:2 wallpapers.zip:14 debian-logo.png:1; do head -c ${f#*:}500000 /dev/urandom > feed/${f%:*}; done; fi
+          if [ ${{ matrix.part }} = shots ]; then cp demo/video/غروب*.mp4 feed/atlas.mp4 || cp demo/video/Sunset*.mp4 feed/atlas.mp4; for f in gnu-manifesto.pdf:2 wallpapers.zip:14 debian-logo.png:1; do head -c ${f#*:}500000 /dev/urandom > feed/${f%:*}; done; fi
           nohup python3 .github/ui-test/feed.py feed > out/feed.log 2>&1 &
           # اسمٌ يُقرَأُ في اللقطاتِ بدلَ عنوانٍ رقميّ: المحاكي يسألُ مُحلِّلَ المضيفِ وهو يقرأُ ملفَّ hosts
           echo '10.0.2.2 media.example' | sudo tee -a /etc/hosts; sudo nohup python3 .github/ui-test/feed.py feed 80 > /tmp/feed80.log 2>&1 &
