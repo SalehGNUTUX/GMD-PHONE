@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>GMD لأندرويد · منزّل وسائط غنو</title>
-<meta name="description" content="GMD لأندرويد: منزّل وسائط حرّ، عربيّ الواجهة، بلا إعلانات ولا تتبُّع. yt-dlp وffmpeg وaria2c داخل الحزمة. الإصدار 26.12.4 المستقرّ.">
+<meta name="description" content="GMD لأندرويد: منزّل وسائط حرّ، عربيّ الواجهة، بلا إعلانات ولا تتبُّع. yt-dlp وffmpeg وaria2c داخل الحزمة. الإصدار 26.12.5 المستقرّ.">
 <meta name="theme-color" content="#0B0B0D">
 <script>
 /* قبلَ الرسم: `gmd-theme` اختيارُ الزائر (auto أو light أو dark)، و`auto` يتبعُ النظام. */
@@ -248,13 +248,31 @@ ol.steps li::before{
 }
 ol.steps strong{color:var(--text)}
 
-/* اللقطات */
-.shots{display:grid; grid-template-columns:1fr; gap:1rem}
-.shot p{font-size:0.85rem; color:var(--dim); margin-bottom:0.45rem}
+/* اللقطات: شريطُ تمريرٍ أصيلٌ بالإصبعِ والفأرةِ والأسهم */
+.track{display:flex; gap:1rem; overflow-x:auto; scroll-snap-type:x mandatory; overscroll-behavior-x:contain; scrollbar-width:none; padding-block:0.3rem}
+.track::-webkit-scrollbar{display:none}
+.shot{flex:0 0 auto; scroll-snap-align:center}
+.track.desk .shot{width:min(100%,50rem)}
+.track.phone .shot{width:min(62vw,15.5rem)}
+.track.phone .shot.wide{width:min(88vw,34rem); align-self:center}
 .shot img{
   width:100%; height:auto; display:block; cursor:zoom-in;
   border:1px solid var(--line); border-radius:var(--r); background:var(--surface);
 }
+.shot figcaption{font-size:0.87rem; color:var(--muted); margin-top:0.55rem; text-align:center}
+.slide-nav{display:flex; align-items:center; gap:0.8rem; margin-top:0.9rem}
+.slide-nav button{
+  display:grid; place-items:center; width:2.5rem; height:2.5rem; border-radius:50%; cursor:pointer;
+  background:var(--surface); color:var(--text); border:1px solid var(--line);
+}
+.slide-nav button:hover{border-color:var(--hover-line)}
+.slide-nav button:disabled{opacity:0.35; cursor:default}
+.slide-nav svg{width:1.1rem; height:1.1rem; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round}
+html[dir="rtl"] .slide-nav svg{transform:scaleX(-1)}
+.slide-line{flex:1; height:3px; border-radius:2px; background:var(--line-soft); overflow:hidden}
+.slide-line i{display:block; height:100%; width:0; background:var(--red); border-radius:2px; transition:width 0.2s}
+.slide-count{font-size:0.8rem; color:var(--dim)}
+.promo{width:100%; height:auto; aspect-ratio:16/9; display:block; border:1px solid var(--line); border-radius:var(--r); background:#0B0B0D}
 .lb{
   position:fixed; inset:0; z-index:60; display:none;
   background:rgba(6,6,8,0.94); padding:1rem; place-items:center;
@@ -285,7 +303,6 @@ footer p+p{margin-top:0.4rem}
   .get-file{white-space:nowrap; overflow-wrap:normal; overflow:hidden; text-overflow:ellipsis}
   .bar{margin:0 -1.5rem; padding:0.55rem 1.5rem}
   .feats{grid-template-columns:1fr 1fr; column-gap:2.2rem}
-  .shots{grid-template-columns:1fr 1fr}
   .row{grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:1rem}
   .sha{grid-column:1/-1}
 }
@@ -319,6 +336,7 @@ footer p+p{margin-top:0.4rem}
   <div class="bar-in">
     <a class="brand" href="#top"><img src="site-assets/gmd-icon.png" alt=""><span>GMD</span></a>
     <a class="nav" href="#features"><span data-lang="ar">المزايا</span><span data-lang="en">Features</span></a>
+    <a class="nav" href="#shots"><span data-lang="ar">لقطات</span><span data-lang="en">Screens</span></a>
     <a class="nav" href="#downloads"><span data-lang="ar">الحزم</span><span data-lang="en">Packages</span></a>
     <a class="nav" href="#install"><span data-lang="ar">التثبيت</span><span data-lang="en">Install</span></a>
     <a class="nav" href="#desktop"><span data-lang="ar">الحاسوب</span><span data-lang="en">Desktop</span></a>
@@ -344,17 +362,17 @@ footer p+p{margin-top:0.4rem}
     <p class="lede" data-lang="en">Bring what you watch onto your phone, then trim it and listen to it in the app's own gallery. No ads, no account, no tracking.</p>
 
     <div class="chips">
-      <span class="chip on">26.12.4</span>
+      <span class="chip on">26.12.5</span>
       <span class="chip"><span data-lang="ar">إصدار مستقرّ</span><span data-lang="en">Stable release</span></span>
       <span class="chip">GPL v3</span>
       <span class="chip"><span data-lang="ar">أندرويد 7.0 فما فوق</span><span data-lang="en">Android 7.0 and up</span></span>
     </div>
 
-    <a class="get" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.4/GMD-PHONE-v26.12.4-arm64-v8a-release.apk">
+    <a class="get" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.5/GMD-PHONE-v26.12.5-arm64-v8a-release.apk">
       <span class="get-ic"><svg><use href="#i-dl"/></svg></span>
       <span class="get-txt">
         <span class="get-lead" data-lang="ar">نزّل GMD لهاتفك</span><span class="get-lead" data-lang="en">Get GMD for your phone</span>
-        <span class="get-file mono">GMD-PHONE-v26.12.4-arm64-v8a-release.apk</span>
+        <span class="get-file mono">GMD-PHONE-v26.12.5-arm64-v8a-release.apk</span>
       </span>
       <span class="get-size mono">43.0 MB</span>
     </a>
@@ -390,8 +408,8 @@ footer p+p{margin-top:0.4rem}
       <div class="feat"><b data-lang="ar">الاقتصاص والتقليص</b><b data-lang="en">Trimming and shrinking</b><span data-lang="ar">جزء من رابط أو من ملفّ، أو الملفّ كلّه بحجم أصغر تحدّده أنت.</span><span data-lang="en">A part of a link or file, or the whole file at a smaller size you set.</span></div>
       <div class="feat"><b data-lang="ar">التنزيل في الخلفيّة</b><b data-lang="en">Background downloads</b><span data-lang="ar">يكمل والشاشة مطفأة، ويخبرك بالتقدّم في التنبيهات.</span><span data-lang="en">It carries on with the screen off, and reports progress in a notification.</span></div>
       <div class="feat"><b data-lang="ar">المعرض</b><b data-lang="en">Gallery</b><span data-lang="ar">ما نزّلته مرتّبًا في مجلّداته بصور مصغّرة، ومحفوظ في معرض الهاتف.</span><span data-lang="en">What you downloaded, in its folders with thumbnails, and saved to the phone's own gallery.</span></div>
-      <div class="feat"><b data-lang="ar">المشغّل</b><b data-lang="en">Player</b><span data-lang="ar">فيديو وصوت داخل التطبيق: تقديم وترجيع 10 ثوانٍ، والسابق والتالي، وقوائم من صنعك، وإكمال المشاهدة من حيث توقّفت.</span><span data-lang="en">Video and audio inside the app: 10-second skip, next and previous, playlists of your own, and resume where you stopped.</span></div>
-      <div class="feat"><b data-lang="ar">المهامّ والسجلّ</b><b data-lang="en">Tasks and history</b><span data-lang="ar">الجاري والمنتظر والمكتمل في شاشة واحدة، وطابور لما تضيفه أثناء التنزيل.</span><span data-lang="en">Running, waiting and finished on one screen, with a queue for what you add meanwhile.</span></div>
+      <div class="feat"><b data-lang="ar">المشغّل</b><b data-lang="en">Player</b><span data-lang="ar">فيديو وصوت داخل التطبيق: تقديم وترجيع 10 ثوانٍ، والسابق والتالي، ومستوى الصوت، وقوائم من صنعك، وإكمال المشاهدة من حيث توقّفت.</span><span data-lang="en">Video and audio inside the app: 10-second skip, next and previous, volume, playlists of your own, and resume where you stopped.</span></div>
+      <div class="feat"><b data-lang="ar">المهامّ والسجلّ</b><b data-lang="en">Tasks and history</b><span data-lang="ar">الجاري والمنتظر والمكتمل في شاشة واحدة، وطابور لما تضيفه أثناء التنزيل، وتراجع عمّا أزلتَه بالخطأ.</span><span data-lang="en">Running, waiting and finished on one screen, with a queue for what you add meanwhile and an undo for removals.</span></div>
       <div class="feat"><b data-lang="ar">التحديث</b><b data-lang="en">Updates</b><span data-lang="ar">يفحص الإصدارات عند الفتح ومرّتين في اليوم ويخبرك برسالة، وyt-dlp يُحدَّث في الخلفيّة.</span><span data-lang="en">It checks for releases on opening and twice a day and tells you with a message; yt-dlp is updated in the background.</span></div>
       <div class="feat"><b data-lang="ar">اللغتان</b><b data-lang="en">Both languages</b><span data-lang="ar">عربيّة من اليمين وإنجليزيّة من اليسار، تُبدَّلان بزرّ في أعلى التطبيق، بسمة داكنة أو فاتحة.</span><span data-lang="en">Arabic right-to-left and English left-to-right, switched from a button at the top, in a dark or light theme.</span></div>
     </div>
@@ -401,9 +419,110 @@ footer p+p{margin-top:0.4rem}
     </div>
   </section>
 
+  <section id="shots">
+    <div class="head">
+      <h2><span data-lang="ar">من داخل البرنامج</span><span data-lang="en">Inside the program</span></h2>
+      <span class="meta"><span data-lang="ar">اسحب للتنقّل وانقر للتكبير</span><span data-lang="en">Swipe to browse, tap to enlarge</span></span>
+    </div>
+    <div class="slider" id="slider">
+      <div class="track phone" role="list" tabindex="0" aria-label="لقطات البرنامج / Screenshots">
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/menu.webp" width="720" height="1600" alt="القائمة الرئيسة" loading="lazy">
+          <figcaption><span data-lang="ar">القائمة الرئيسة</span><span data-lang="en">Main menu</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/menu2.webp" width="720" height="1600" alt="المكتبة والأدوات" loading="lazy">
+          <figcaption><span data-lang="ar">المكتبة والأدوات</span><span data-lang="en">Library and tools</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/video.webp" width="720" height="1600" alt="تنزيل فيديو" loading="lazy">
+          <figcaption><span data-lang="ar">تنزيل فيديو</span><span data-lang="en">Download video</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/audio.webp" width="720" height="1600" alt="تنزيل صوت" loading="lazy">
+          <figcaption><span data-lang="ar">تنزيل صوت</span><span data-lang="en">Download audio</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/extras.webp" width="720" height="1600" alt="خيارات إضافية" loading="lazy">
+          <figcaption><span data-lang="ar">خيارات إضافية</span><span data-lang="en">Extra options</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/files.webp" width="720" height="1600" alt="الملفّات والروابط المباشرة" loading="lazy">
+          <figcaption><span data-lang="ar">الملفّات والروابط المباشرة</span><span data-lang="en">Files and direct links</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/tasks.webp" width="720" height="1600" alt="متابعة المهامّ" loading="lazy">
+          <figcaption><span data-lang="ar">متابعة المهامّ</span><span data-lang="en">Task monitor</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/tasks-undo.webp" width="720" height="1600" alt="التراجع عن الإزالة" loading="lazy">
+          <figcaption><span data-lang="ar">التراجع عن الإزالة</span><span data-lang="en">Undo a removal</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/gallery.webp" width="720" height="1600" alt="المعرض" loading="lazy">
+          <figcaption><span data-lang="ar">المعرض</span><span data-lang="en">Gallery</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/gallery-list.webp" width="720" height="1600" alt="قائمة تشغيل" loading="lazy">
+          <figcaption><span data-lang="ar">قائمة تشغيل</span><span data-lang="en">A playlist</span></figcaption>
+        </figure>
+        <figure class="shot wide" role="listitem">
+          <img src="site-assets/screens/player-volume.webp" width="1600" height="720" alt="مشغّل الفيديو ومستوى الصوت" loading="lazy">
+          <figcaption><span data-lang="ar">مشغّل الفيديو ومستوى الصوت</span><span data-lang="en">Video player and volume</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/gallery-audio.webp" width="720" height="1600" alt="الصوتيّات" loading="lazy">
+          <figcaption><span data-lang="ar">الصوتيّات</span><span data-lang="en">Audio</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/player.webp" width="720" height="1600" alt="المشغّل" loading="lazy">
+          <figcaption><span data-lang="ar">المشغّل</span><span data-lang="en">Player</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/menu-bar.webp" width="720" height="1600" alt="الصوت يرافقك بين الأقسام" loading="lazy">
+          <figcaption><span data-lang="ar">الصوت يرافقك بين الأقسام</span><span data-lang="en">Audio follows you around</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/history.webp" width="720" height="1600" alt="السجلّ" loading="lazy">
+          <figcaption><span data-lang="ar">السجلّ</span><span data-lang="en">History</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/trim.webp" width="720" height="1600" alt="الاقتصاص" loading="lazy">
+          <figcaption><span data-lang="ar">الاقتصاص</span><span data-lang="en">Trim</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/shrink.webp" width="720" height="1600" alt="تقليص الحجم" loading="lazy">
+          <figcaption><span data-lang="ar">تقليص الحجم</span><span data-lang="en">Reduce size</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/info.webp" width="720" height="1600" alt="معلومات الوسائط" loading="lazy">
+          <figcaption><span data-lang="ar">معلومات الوسائط</span><span data-lang="en">Media info</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/settings.webp" width="720" height="1600" alt="الإعدادات" loading="lazy">
+          <figcaption><span data-lang="ar">الإعدادات</span><span data-lang="en">Settings</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/light-menu.webp" width="720" height="1600" alt="السمة الفاتحة" loading="lazy">
+          <figcaption><span data-lang="ar">السمة الفاتحة</span><span data-lang="en">Light theme</span></figcaption>
+        </figure>
+        <figure class="shot" role="listitem">
+          <img src="site-assets/screens/en-menu.webp" width="720" height="1600" alt="بالإنجليزيّة" loading="lazy">
+          <figcaption><span data-lang="ar">بالإنجليزيّة</span><span data-lang="en">In English</span></figcaption>
+        </figure>
+      </div>
+      <div class="slide-nav">
+        <button type="button" data-step="-1" aria-label="السابق / Previous"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+        <span class="slide-line" aria-hidden="true"><i></i></span>
+        <span class="mono slide-count" dir="ltr"></span>
+        <button type="button" data-step="1" aria-label="التالي / Next"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>
+    </div>
+  </section>
+
   <section id="downloads">
     <div class="head">
-      <h2><span data-lang="ar">حزم الإصدار 26.12.4</span><span data-lang="en">Release 26.12.4</span></h2>
+      <h2><span data-lang="ar">حزم الإصدار 26.12.5</span><span data-lang="en">Release 26.12.5</span></h2>
       <span class="meta"><span data-lang="ar">5 حزم</span><span data-lang="en">5 packages</span></span>
     </div>
 
@@ -416,58 +535,58 @@ footer p+p{margin-top:0.4rem}
 
       <div class="row">
         <span>
-          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.4/GMD-PHONE-v26.12.4-arm64-v8a-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.4-arm64-v8a-release.apk</a>
+          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.5/GMD-PHONE-v26.12.5-arm64-v8a-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.5-arm64-v8a-release.apk</a>
           <span class="row-note" data-lang="ar">أغلب هواتف اليوم. ابدأ بها إن لم تكن تدري.</span>
           <span class="row-note" data-lang="en">Most phones today. Start here if you are unsure.</span>
         </span>
         <span class="row-size mono">43.0 MB</span>
-        <span class="sha"><code>bfb89e48efcc…f2dde7e</code><button class="copy" data-copy="bfb89e48efcc8e80e87926a7e0181c21e01ccc7adb41abd1e780f2ddff2dde7e" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
+        <span class="sha"><code>639cf6c6e0d7…86fae32</code><button class="copy" data-copy="639cf6c6e0d73b1272f7dc6cc248522f8e235fdc89f88761abcde04cc86fae32" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
       </div>
 
       <div class="row">
         <span>
-          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.4/GMD-PHONE-v26.12.4-armeabi-v7a-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.4-armeabi-v7a-release.apk</a>
+          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.5/GMD-PHONE-v26.12.5-armeabi-v7a-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.5-armeabi-v7a-release.apk</a>
           <span class="row-note" data-lang="ar">هواتف أقدم بمعماريّة 32-بت.</span>
           <span class="row-note" data-lang="en">Older 32-bit phones.</span>
         </span>
         <span class="row-size mono">40.4 MB</span>
-        <span class="sha"><code>88bf3af91eca…effb2c3</code><button class="copy" data-copy="88bf3af91eca87e1a8a2736ec2579a9145ab3175aab5ee4d65596060ceffb2c3" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
+        <span class="sha"><code>9dce845c3319…8384142</code><button class="copy" data-copy="9dce845c331992b8eb8655e75f41ce2e3158ce45f8f86e0661ebdeec78384142" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
       </div>
 
       <div class="row">
         <span>
-          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.4/GMD-PHONE-v26.12.4-x86_64-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.4-x86_64-release.apk</a>
+          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.5/GMD-PHONE-v26.12.5-x86_64-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.5-x86_64-release.apk</a>
           <span class="row-note" data-lang="ar">المحاكيات وبعض الأجهزة اللوحيّة.</span>
           <span class="row-note" data-lang="en">Emulators and some tablets.</span>
         </span>
         <span class="row-size mono">45.5 MB</span>
-        <span class="sha"><code>d5b01985bbce…e01dfca</code><button class="copy" data-copy="d5b01985bbce6ab4e846c69b1ba6eeab104836176e80bd04b7d3e2ccee01dfca" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
+        <span class="sha"><code>ab44f28ea38e…21832c9</code><button class="copy" data-copy="ab44f28ea38e444ddb7569a8a86c73359558c005396de631e57a3a42521832c9" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
       </div>
 
       <div class="row">
         <span>
-          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.4/GMD-PHONE-v26.12.4-x86-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.4-x86-release.apk</a>
+          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.5/GMD-PHONE-v26.12.5-x86-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.5-x86-release.apk</a>
           <span class="row-note" data-lang="ar">محاكيات 32-بت، وهي نادرة.</span>
           <span class="row-note" data-lang="en">32-bit emulators, which are rare.</span>
         </span>
         <span class="row-size mono">44.7 MB</span>
-        <span class="sha"><code>675b46a67145…66aa2bc</code><button class="copy" data-copy="675b46a67145395a95d7e76157d1cd3d730365fd262c480ec6f85bd6166aa2bc" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
+        <span class="sha"><code>02a103d176da…a79e7b0</code><button class="copy" data-copy="02a103d176da4dd5a6024dbb14ea52880ad37806becddb5023168240ba79e7b0" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
       </div>
 
       <div class="row">
         <span>
-          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.4/GMD-PHONE-v26.12.4-universal-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.4-universal-release.apk</a>
+          <a class="row-name" href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.5/GMD-PHONE-v26.12.5-universal-release.apk"><svg><use href="#i-dl"/></svg>GMD-PHONE-v26.12.5-universal-release.apk</a>
           <span class="row-note" data-lang="ar">تعمل على الجميع لأنّها تحمل المعماريّات كلّها، ولذلك هي الأكبر.</span>
           <span class="row-note" data-lang="en">Runs anywhere because it carries every architecture, which is why it is the largest.</span>
         </span>
         <span class="row-size mono">155.2 MB</span>
-        <span class="sha"><code>4664abbc3943…83d956d</code><button class="copy" data-copy="4664abbc3943c9ac2d1c39ee0860ef94c680e28a433fde4e56609fa2683d956d" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
+        <span class="sha"><code>4ee4a4e47149…8ece582</code><button class="copy" data-copy="4ee4a4e47149adb41ac2670dc28092d5e97f4854ca446e86f4dba77c48ece582" title="نسخ البصمة / Copy hash"><svg class="i-cp"><use href="#i-cp"/></svg><svg class="i-ok"><use href="#i-ok"/></svg></button></span>
       </div>
     </div>
 
     <div class="alt" style="margin-top:1.3rem">
-      <a href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.4/SHA256SUMS.txt"><span class="mono">SHA256SUMS.txt</span></a>
-      <a href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/tag/v26.12.4"><svg><use href="#i-ext"/></svg><span data-lang="ar">صفحة الإصدار</span><span data-lang="en">Release page</span></a>
+      <a href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/download/v26.12.5/SHA256SUMS.txt"><span class="mono">SHA256SUMS.txt</span></a>
+      <a href="https://github.com/SalehGNUTUX/GMD-PHONE/releases/tag/v26.12.5"><svg><use href="#i-ext"/></svg><span data-lang="ar">صفحة الإصدار</span><span data-lang="en">Release page</span></a>
     </div>
 
     <div class="note">
@@ -505,7 +624,7 @@ footer p+p{margin-top:0.4rem}
     </div>
     <div class="bridge">
       <div>
-        <b data-lang="ar">GMD لغنو/لينكس 26.12.5</b><b data-lang="en">GMD for GNU/Linux 26.12.5</b>
+        <b data-lang="ar">GMD لغنو/لينكس 26.12.6</b><b data-lang="en">GMD for GNU/Linux 26.12.6</b>
         <p data-lang="ar">النسخة الأصل، وتزيد على نسخة الهاتف بتحويل ملفّاتك المحلّيّة وإضافة المتصفّح، وتُوزَّع حزم AppImage وDEB وRPM لمعماريّتَي x86_64 و arm64.</p>
         <p data-lang="en">The original edition. It adds conversion of your local files and the browser extension, and ships as AppImage, DEB and RPM for both x86_64 and arm64.</p>
       </div>
@@ -527,6 +646,11 @@ footer p+p{margin-top:0.4rem}
     </p>
   </footer>
 
+</div>
+
+<div class="lb" id="lb" role="dialog" aria-modal="true" aria-label="لقطة شاشة">
+  <button type="button" id="lbClose" aria-label="إغلاق / Close">&times;</button>
+  <img id="lbImg" src="" alt="">
 </div>
 
 <script>
@@ -567,6 +691,42 @@ document.addEventListener('click', function (e) {
     setTimeout(function () { btn.classList.remove('ok'); }, 1400);
   });
 });
+
+var lb = document.getElementById('lb'), lbImg = document.getElementById('lbImg');
+document.querySelectorAll('.shot img').forEach(function (img) {
+  img.addEventListener('click', function () {
+    lbImg.src = img.src; lbImg.alt = img.alt; lb.setAttribute('open', '');
+    document.getElementById('lbClose').focus();
+  });
+});
+function closeLb(){ lb.removeAttribute('open'); lbImg.src = ''; }
+lb.addEventListener('click', function (e) { if (e.target === lb || e.target.id === 'lbClose') closeLb(); });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeLb(); });
+
+/* شريطُ اللقطات. والموضعُ من نسبةِ ما مُرِّرَ لا من لقطةِ الوسط: حينَ تظهرُ عدّةُ لقطاتٍ معاً لا تبلغُ الأولى ولا الأخيرةُ الوسط. */
+(function () {
+  var box = document.getElementById('slider'), track = box.querySelector('.track'), n = track.children.length;
+  function max() { return Math.max(1, track.scrollWidth - track.clientWidth); }
+  function step(d) {
+    var one = track.children[0].offsetWidth + 16, left = document.documentElement.dir === 'rtl' ? -d : d;
+    track.scrollBy({ left: left * one * Math.max(1, Math.floor(track.clientWidth / one) - 1), behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+  }
+  function sync() {
+    var gone = Math.abs(track.scrollLeft), at = Math.round(Math.min(1, gone / max()) * (n - 1));
+    box.querySelector('.slide-count').textContent = (at + 1) + ' / ' + n;
+    box.querySelector('.slide-line i').style.width = (at + 1) / n * 100 + '%';
+    box.querySelector('[data-step="-1"]').disabled = gone <= 2;
+    box.querySelector('[data-step="1"]').disabled = gone >= max() - 2;
+  }
+  var wait; track.addEventListener('scroll', function () { cancelAnimationFrame(wait); wait = requestAnimationFrame(sync); }, { passive: true });
+  addEventListener('resize', sync);
+  box.addEventListener('click', function (e) { var b = e.target.closest('[data-step]'); if (b) step(+b.dataset.step); });
+  track.addEventListener('keydown', function (e) {
+    var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d) return;
+    e.preventDefault(); step(document.documentElement.dir === 'rtl' ? -d : d);
+  });
+  sync();
+})();
 </script>
 
 </body>
