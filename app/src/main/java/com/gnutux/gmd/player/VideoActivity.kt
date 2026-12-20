@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -21,6 +22,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
@@ -85,7 +90,7 @@ import kotlinx.coroutines.delay
  *
  * نشاطٌ مستقلٌّ لا شاشةٌ في [com.gnutux.gmd.MainActivity]: يملأُ الشاشةَ ويدورُ بدورانِ المقطع،
  * وكلاهما لا يُرادُ لبقيّةِ التطبيق. و`VideoView` من النظامِ فلا مكتبةَ تُضافُ للحزمة.
- * والمواضعُ في [PlaybackStore] مع مواضعِ الاستماع.
+ * والمواضعُ في [PlaybackStore] مع مواضعِ الاستماع، ومستوى الصوتِ واحدٌ في المشغّلَين.
  */
 class VideoActivity : ComponentActivity() {
 
@@ -98,6 +103,7 @@ class VideoActivity : ComponentActivity() {
         val uris = intent.getStringArrayExtra(EXTRA_URIS).orEmpty()
         val titles = intent.getStringArrayExtra(EXTRA_TITLES).orEmpty()
         if (uris.isEmpty()) { finish(); return }
+        volumeControlStream = AudioManager.STREAM_MUSIC      // أزرارُ الجهازِ للوسائطِ ولو لم يبدأ التشغيل
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -176,9 +182,19 @@ private fun VideoScreen(
     var dragTo by remember { mutableFloatStateOf(0f) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    var volume by remember { mutableFloatStateOf(PlaybackStore.loadVolume(context).first) }
+    var muted by remember { mutableStateOf(PlaybackStore.loadVolume(context).second) }
+    var volumeOpen by rememberSaveable { mutableStateOf(false) }
+
     fun touch() { controls = true; touched++ }
     /** لا يُكتَبُ صفرٌ فوقَ موضعٍ محفوظ: المقطعُ لم يبدأ بعد. */
     fun keep() { if (duration > 0 && position > 0) PlaybackStore.savePosition(context, track.uri, position) }
+    fun applyVolume() { val v = if (muted) 0f else volume; runCatching { media?.setVolume(v, v) } }
+    fun setVolume(value: Float, mute: Boolean) {
+        volume = value.coerceIn(0f, 1f); muted = mute
+        PlaybackStore.saveVolume(context, volume, mute)
+        applyVolume(); volumeOpen = true; touch()
+    }
     fun seek(to: Long) {
         val at = to.coerceIn(0L, if (duration > 0) duration else Long.MAX_VALUE)
         position = at
@@ -204,6 +220,7 @@ private fun VideoScreen(
     val prepared by rememberUpdatedState<(MediaPlayer) -> Unit> { mp ->
         media = mp
         duration = mp.duration.toLong().coerceAtLeast(0L)
+        applyVolume()
         if (mp.videoWidth > 0) onShape(mp.videoWidth > mp.videoHeight)
         val at = PlaybackStore.positionOf(context, track.uri, duration)
         if (at > 0) { seek(at); resumedAt = at } else position = 0L
@@ -213,7 +230,7 @@ private fun VideoScreen(
     val ended by rememberUpdatedState {
         PlaybackStore.clearPosition(context, track.uri)
         position = 0L; playing = false
-        if (index + 1 < queue.size) { index++; wanted = true } else wanted = false
+        if (index + 1 < queue.size) { index++; wanted = true } else { wanted = false; PlaybackStore.clearVideo(context) }
         touch()
     }
 
@@ -237,7 +254,11 @@ private fun VideoScreen(
     LaunchedEffect(resumedAt, playing) { if (resumedAt > 0 && playing) { delay(8_000); resumedAt = 0L } }
 
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val leaving by rememberUpdatedState { keep(); view?.pause(); playing = false }
+    val leaving by rememberUpdatedState {
+        // ما بلغَ آخرَه لا يُعرَضُ إكمالُه
+        if (duration > 0 && position > 0) { keep(); PlaybackStore.saveVideo(context, queue, index) }
+        view?.pause(); playing = false
+    }
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) leaving() }
         owner.lifecycle.addObserver(observer)
@@ -255,7 +276,7 @@ private fun VideoScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
                         v.setOnPreparedListener { prepared(it) }
                         v.setOnCompletionListener { ended() }
-                        v.setOnErrorListener { _, _, _ -> failed = true; controls = true; true }
+                        v.setOnErrorListener { _, _, _ -> failed = true; PlaybackStore.clearVideo(c); controls = true; true }
                         view = v
                     }
                 },
@@ -263,7 +284,11 @@ private fun VideoScreen(
             )
             val tap by rememberUpdatedState { if (controls) controls = false else touch() }
             val jump by rememberUpdatedState { by: Long -> seek(position + by); touch() }
+            // سحبةٌ إلى أعلى أو أسفلَ ترفعُ الصوتَ وتخفضُه، كما في مشغّلاتِ الهاتف
+            val slide by rememberUpdatedState { by: Float -> setVolume((if (muted) 0f else volume) + by, false) }
             Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                detectVerticalDragGestures { change, dy -> change.consume(); slide(-dy / (size.height * 0.7f)) }
+            }.pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { tap() },
                     onDoubleTap = { jump(if (it.x < size.width / 2) -STEP_MS else STEP_MS) },
@@ -284,6 +309,7 @@ private fun VideoScreen(
                         if (queue.size > 1) Text(stringResource(R.string.phase_item, index + 1, queue.size),
                             color = Color(0xCCFFFFFF), style = MaterialTheme.typography.labelMedium)
                     }
+                    Key(volumeIcon(volume, muted), R.string.player_volume) { volumeOpen = !volumeOpen; touch() }
                     Key(Icons.AutoMirrored.Filled.OpenInNew, R.string.player_other_app) { onOther(track.uri) }
                 }
             }
@@ -306,6 +332,13 @@ private fun VideoScreen(
                         TextButton(onClick = { resumedAt = 0L; PlaybackStore.clearPosition(context, track.uri); seek(0L); touch() }) {
                             Text(stringResource(R.string.player_restart))
                         }
+                    }
+                    if (volumeOpen) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Key(volumeIcon(volume, muted), if (muted) R.string.player_unmute else R.string.player_mute) { setVolume(volume, !muted) }
+                        val level = if (muted) 0f else volume
+                        Slider(value = level, onValueChange = { setVolume(it, false) },
+                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                        Text("${(level * 100).toInt()}%", color = Color.White, style = MaterialTheme.typography.labelMedium)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val at = if (dragging) dragTo.toLong() else position
@@ -340,4 +373,10 @@ private fun Key(icon: ImageVector, label: Int, enabled: Boolean = true, big: Boo
         Icon(icon, stringResource(label), Modifier.size(if (big) 46.dp else 32.dp),
             tint = if (enabled) Color.White else Color(0x55FFFFFF))
     }
+}
+
+private fun volumeIcon(volume: Float, muted: Boolean): ImageVector = when {
+    muted || volume == 0f -> Icons.AutoMirrored.Filled.VolumeOff
+    volume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+    else -> Icons.AutoMirrored.Filled.VolumeUp
 }

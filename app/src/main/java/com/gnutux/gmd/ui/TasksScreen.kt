@@ -29,7 +29,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gnutux.gmd.player.PlaybackStore
 import com.gnutux.gmd.player.VideoActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.gnutux.gmd.player.Track
 import com.gnutux.gmd.R
 import com.gnutux.gmd.download.AudioFormat
@@ -69,6 +72,9 @@ private val HistoryEntry.type: FileCategory
             savedName ?: Uri.parse(url).lastPathSegment.orEmpty()))
     }
 
+/** مهلةُ التراجعِ بعدَ الإزالةِ من القائمة. */
+private const val UNDO_SECONDS = 10
+
 /** كم يُعرَضُ هنا؛ والسجلُّ كلُّه في شاشتِه. */
 private const val SHOWN = 60
 
@@ -92,11 +98,15 @@ fun TasksScreen(onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit,
 
     val all = items ?: return
     if (all.isEmpty()) {
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.tasks_empty), style = MaterialTheme.typography.titleSmall)
-                Text(stringResource(R.string.tasks_empty_hint), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // الفيديو المتروكُ قد يكونُ من المعرضِ ولا مهمّةَ في القائمة
+            LeftVideoCard()
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.tasks_empty), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.tasks_empty_hint), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         return
@@ -113,36 +123,39 @@ fun TasksScreen(onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit,
     var picked by rememberSaveable(stateSaver = listSaver<Set<Long>, Long>({ it.toList() }, { it.toSet() })) {
         mutableStateOf(emptySet())
     }
-    var confirm by remember { mutableStateOf(false) }
+    /** ما يُسأَلُ عن إزالتِه: المحدَّدُ، أو مهمّةٌ واحدةٌ من زرِّها. */
+    var asked by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
     val scope = rememberCoroutineScope()
     val shown = all.filter { state.has(it) && (type == null || it.type == type) }
     val chosen = shown.filter { it.id in picked }
     val selecting = chosen.isNotEmpty()
     BackHandler(enabled = selecting) { picked = emptySet() }
 
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
+    if (asked.isNotEmpty()) AlertDialog(
+        onDismissRequest = { asked = emptyList() },
         title = { Text(stringResource(R.string.tasks_remove)) },
         text = {
-            Text(stringResource(R.string.tasks_remove_confirm, chosen.size) +
-                if (chosen.any { it.active }) "\n" + stringResource(R.string.tasks_remove_active) else "")
+            Text(stringResource(R.string.tasks_remove_confirm, asked.size, UNDO_SECONDS) +
+                if (asked.any { it.active }) "\n" + stringResource(R.string.tasks_remove_active) else "")
         },
         confirmButton = {
             TextButton(onClick = {
-                confirm = false
+                val gone = asked
+                asked = emptyList()
                 // المنتظرُ قبلَ الجاري: إيقافُ الجاري يبدأُ ما بعدَه في الطابور
-                chosen.filter { it.outcome == Outcome.QUEUED }.forEach { DownloadService.unqueue(context, it.id) }
-                chosen.filter { it.outcome == Outcome.RUNNING && jobs[it.kind]?.entryId == it.id }
+                gone.filter { it.outcome == Outcome.QUEUED }.forEach { DownloadService.unqueue(context, it.id) }
+                gone.filter { it.outcome == Outcome.RUNNING && jobs[it.kind]?.entryId == it.id }
                     .forEach { DownloadService.stop(context, it.kind) }
-                val ids = chosen.map { it.id }.toSet()
+                val ids = gone.map { it.id }.toSet()
                 picked = emptySet()
-                scope.launch { HistoryStore.remove(context, ids) }
+                scope.launch { HistoryStore.dismiss(context, ids) }
             }) { Text(stringResource(R.string.gallery_delete)) }
         },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = { asked = emptyList() }) { Text(stringResource(R.string.cancel)) } },
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LeftVideoCard()
         if (selecting) Card(Modifier.fillMaxWidth()) {
             Row(Modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.gallery_selected, chosen.size), Modifier.weight(1f))
@@ -150,7 +163,7 @@ fun TasksScreen(onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit,
                 TextButton(onClick = { picked = if (everything) emptySet() else shown.map { it.id }.toSet() }) {
                     Text(stringResource(if (everything) R.string.gallery_select_none else R.string.gallery_select_all))
                 }
-                IconButton(onClick = { confirm = true }) {
+                IconButton(onClick = { asked = chosen }) {
                     Icon(Icons.Filled.Delete, stringResource(R.string.gallery_delete), tint = MaterialTheme.colorScheme.error)
                 }
                 IconButton(onClick = { picked = emptySet() }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
@@ -193,7 +206,7 @@ fun TasksScreen(onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit,
             key(e.id) {
                 val live = (progress[e.kind] as? Progress.Running)
                     ?.takeIf { e.outcome == Outcome.RUNNING && jobs[e.kind]?.entryId == e.id }
-                TaskCard(e, live, onRetry, onPlay, onOpenGallery, selecting, e.id in picked) {
+                TaskCard(e, live, onRetry, onPlay, onOpenGallery, selecting, e.id in picked, { asked = listOf(e) }) {
                     picked = if (e.id in picked) picked - e.id else picked + e.id
                 }
             }
@@ -206,7 +219,7 @@ fun TasksScreen(onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit,
 private fun TaskCard(
     e: HistoryEntry, live: Progress.Running?,
     onRetry: (HistoryEntry) -> Unit, onPlay: (HistoryEntry) -> Unit, onOpenGallery: () -> Unit,
-    selecting: Boolean, selected: Boolean, onPick: () -> Unit,
+    selecting: Boolean, selected: Boolean, onRemove: () -> Unit, onPick: () -> Unit,
 ) {
     val context = LocalContext.current
     val copied = stringResource(R.string.files_link_copied)
@@ -298,7 +311,7 @@ private fun TaskCard(
                             e.isAudio && !e.isFile -> Action(R.string.play_file) { onPlay(e) }
                             e.isPlaylist -> Action(R.string.menu_gallery, onOpenGallery)
                             uri != null -> Action(if (e.isFile) R.string.files_open else R.string.play_file) {
-                                if (e.isFile) openUri(context, uri, mime)
+                                if (e.isFile) openFile(context, uri, mime, e.savedName.orEmpty())
                                 else VideoActivity.open(context,
                                     listOf(Track(uri.toString(), e.title ?: e.savedName.orEmpty(), 0L)), 0)
                             }
@@ -308,6 +321,7 @@ private fun TaskCard(
                     }
                     else -> Action(R.string.retry) { onRetry(e) }
                 }
+                if (!e.active) Action(R.string.tasks_remove, onRemove)
                 Action(R.string.files_copy_link) {
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                         .setPrimaryClip(ClipData.newPlainText("GMD", e.url))
@@ -364,6 +378,52 @@ internal fun JobProgress(p: Progress.Running, showLine: Boolean) {
         if (extra.isNotEmpty()) {
             Text(extra.joinToString("  ·  "), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** بعدَ الإزالةِ من «متابعة المهامّ»: مهلةٌ للتراجعِ تُرى في كلِّ شاشة. والملفّاتُ لا تُمَسُّ في الحالَين. */
+@Composable
+internal fun UndoDismiss() {
+    val context = LocalContext.current
+    val gone by HistoryStore.dismissed.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(gone) {
+        if (gone.isNotEmpty()) { kotlinx.coroutines.delay(UNDO_SECONDS * 1000L); HistoryStore.dismissed.value = emptyList() }
+    }
+    if (gone.isEmpty()) return
+    Surface(color = MaterialTheme.colorScheme.inverseSurface, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.tasks_removed, gone.size), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { scope.launch { HistoryStore.putBack(context) } }) {
+                Text(stringResource(R.string.gallery_undo), color = MaterialTheme.colorScheme.inversePrimary)
+            }
+        }
+    }
+}
+
+/** فيديو تُرِكَ قبلَ آخرِه، في رأسِ المعرضِ والمهامّ: نقرةٌ تُكمِلُه من حيثُ توقّف. */
+@Composable
+internal fun LeftVideoCard() {
+    val context = LocalContext.current
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var left by remember { mutableStateOf<PlaybackStore.LeftVideo?>(null) }
+    LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) { left = PlaybackStore.loadVideo(context) }
+    }
+    val v = left ?: return
+    Card(onClick = { VideoActivity.open(context, v.queue, v.index) }, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 14.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Filled.PlayCircle, null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.player_left) + if (v.positionMs > 0) "  ·  ${clockOf(v.positionMs)}" else "",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(v.track.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = { PlaybackStore.clearVideo(context); left = null }) {
+                Icon(Icons.Filled.Close, stringResource(R.string.player_left_hide))
+            }
         }
     }
 }

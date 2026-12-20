@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sharedUrl = extractUrl(intent)
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
 
         // بلا هذا الإذن لا يظهر إشعار التقدُّم على أندرويد 13 فما فوق، والتنزيل
         // يجري أعمى. يُطلب مرّةً ولا يُلحّ.

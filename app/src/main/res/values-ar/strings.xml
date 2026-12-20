@@ -368,7 +368,10 @@
     <string name="theme_dark">داكنة</string>
     <string name="tasks_hold_hint">انقر مطوّلاً على مهمّة لتحديدها وحذفها</string>
     <string name="tasks_remove">حذف من القائمة</string>
-    <string name="tasks_remove_confirm">المحدَّد: %1$d. الملفّات التي نزلت تبقى في الجهاز.</string>
+    <string name="tasks_remove_confirm">المحدَّد: %1$d. الملفّات التي نزلت تبقى في الجهاز، ولك بعدها %2$d ثوانٍ للتراجع.</string>
+    <string name="tasks_removed">أُزيلَ من القائمة: %1$d</string>
+    <string name="player_left">أكمل المشاهدة</string>
+    <string name="player_left_hide">أخفِ البطاقة</string>
     <string name="tasks_remove_active">وما يجري أو ينتظر منها يُلغى.</string>
     <string name="update_dialog">إصدار جديد من GMD</string>
     <string name="update_now">حدّث</string>

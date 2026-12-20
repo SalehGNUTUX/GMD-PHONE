@@ -220,6 +220,8 @@ fun GalleryScreen(
         openFolder = null; openUser = null; selected = emptySet()
     }
 
+    if (open == null && openPlaylist == null) LeftVideoCard()
+
     if (open != null || openPlaylist != null) {
         Row(
             Modifier.fillMaxWidth(),

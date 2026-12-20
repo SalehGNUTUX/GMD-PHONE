@@ -202,6 +202,27 @@ object HistoryStore {
         }
     }
 
+    /** آخرُ ما أُزيلَ من «متابعة المهامّ»، ما دامت مهلةُ التراجعِ عنه. */
+    val dismissed = kotlinx.coroutines.flow.MutableStateFlow<List<HistoryEntry>>(emptyList())
+
+    /** يُزيلُ ويحفظُ ما أزالَ للتراجع؛ وما كانَ جارياً أُلغيَ، فيعودُ ملغىً يُعادُ بنقرة. */
+    suspend fun dismiss(context: Context, ids: Set<Long>) {
+        val gone = all(context).filter { it.id in ids }
+            .map { if (it.active) it.copy(outcome = Outcome.CANCELLED) else it }
+        remove(context, ids)
+        dismissed.value = gone
+    }
+
+    /** يُرجِعُ آخرَ ما أُزيلَ إلى مواضعِه. */
+    suspend fun putBack(context: Context): Unit = withContext(Dispatchers.IO) {
+        val gone = dismissed.value
+        dismissed.value = emptyList()
+        if (gone.isEmpty()) return@withContext
+        lock.withLock {
+            write(context, (read(context) + gone).distinctBy { it.id }.sortedByDescending { it.id }.take(MAX_ENTRIES))
+        }
+    }
+
     suspend fun clear(context: Context): Unit = withContext(Dispatchers.IO) {
         lock.withLock { file(context).delete() }
         _changes.value++

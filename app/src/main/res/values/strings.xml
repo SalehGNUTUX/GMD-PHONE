@@ -368,7 +368,10 @@
     <string name="theme_dark">Dark</string>
     <string name="tasks_hold_hint">Long-press a task to select and remove it</string>
     <string name="tasks_remove">Remove from list</string>
-    <string name="tasks_remove_confirm">Selected: %1$d. Downloaded files stay on the device.</string>
+    <string name="tasks_remove_confirm">Selected: %1$d. Downloaded files stay on the device, and you get %2$d seconds to undo.</string>
+    <string name="tasks_removed">Removed from the list: %1$d</string>
+    <string name="player_left">Continue watching</string>
+    <string name="player_left_hide">Hide this card</string>
     <string name="tasks_remove_active">Running and waiting ones are cancelled.</string>
     <string name="update_dialog">A new GMD version is out</string>
     <string name="update_now">Update</string>

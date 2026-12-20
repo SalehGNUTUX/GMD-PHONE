@@ -455,7 +455,7 @@ internal fun FileDoneCard(done: Progress.Done) {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { openUri(context, uri, mime) }) { Text(stringResource(R.string.files_open)) }
+                TextButton(onClick = { openFile(context, uri, mime, done.displayName) }) { Text(stringResource(R.string.files_open)) }
                 TextButton(onClick = { shareFile(context, uri, mime) }) { Text(stringResource(R.string.files_share)) }
             }
         }
@@ -500,7 +500,17 @@ internal fun FileFailureCard(message: String, onRetry: () -> Unit) {
     }
 }
 
-private fun openFile(context: Context, entry: FileEntry) = openUri(context, entry.uri, entry.mime)
+private fun openFile(context: Context, entry: FileEntry) = openFile(context, entry.uri, entry.mime, entry.name)
+
+/** الفيديو والصوتُ في مشغّلَينا الداخليَّين، وما سواهما للنظام. */
+internal fun openFile(context: Context, uri: Uri, mime: String, name: String) {
+    val track = listOf(com.gnutux.gmd.player.Track(uri.toString(), name, 0L))
+    when {
+        mime.startsWith("video/") -> com.gnutux.gmd.player.VideoActivity.open(context, track, 0)
+        mime.startsWith("audio/") -> com.gnutux.gmd.player.PlayerService.play(context, track, 0)
+        else -> openUri(context, uri, mime)
+    }
+}
 
 internal fun openUri(context: Context, uri: Uri, mime: String) {
     try {

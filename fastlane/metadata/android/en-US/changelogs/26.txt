@@ -1,0 +1,1 @@
+Volume control in the video player, by button or swipe. Continue an unfinished video from the gallery or tasks. Removing tasks asks first, then offers an undo. Fixed audio jumping to full volume after notifications.

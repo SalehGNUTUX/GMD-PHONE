@@ -212,13 +212,19 @@ fun GmdApp(vm: GmdViewModel, incomingUrl: String?, onUrlConsumed: () -> Unit) {
         // المشغّلُ يبقى ظاهراً في كلِّ شاشةٍ ما دامَ فيه مقطع: الاستماعُ لا يُلغي
         // التصفُّحَ ولا التنزيل
         bottomBar = {
-            if (player.current != null && screen != Screen.Player) {
-                PlayerBar(player) { screen = Screen.Player }
+            val bar = player.current != null && screen != Screen.Player
+            Column(if (bar) Modifier else Modifier.navigationBarsPadding()) {
+                UndoDismiss()
+                if (bar) PlayerBar(player) { screen = Screen.Player }
             }
         },
     ) { padding ->
+        // لكلِّ قسمٍ تمريرُه فيُفتَحُ من أعلاه، وكانَ واحداً لها كلِّها فتُفتَحُ الإعداداتُ من منتصفِها
+        // لمن نزلَ في القائمة. والقائمةُ وحدَها تعودُ إلى حيثُ تُرِكَت
+        val menuScroll = rememberScrollState()
+        val sectionScroll = key(screen) { rememberScrollState() }
         Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
+            Modifier.padding(padding).fillMaxSize().verticalScroll(if (screen == Screen.Menu) menuScroll else sectionScroll)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
